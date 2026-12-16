@@ -17,9 +17,10 @@ import { createWriteStream, mkdirSync, readdirSync, readFileSync, realpathSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Entitlement } from "@amalgative/licensing";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { SqliteStore, LinkRateLimiter } from "@amalgative/storage";
+import { LOGIN_HTML } from "./loginPage.ts";
 import { createHuddleService, loadOrCreateHuddleSecret, type HuddleService } from "./huddles.ts";
 import { createPlanroomService, type PlanroomService } from "./planrooms.ts";
 import { createDraftSpaceService, type DraftSpaceService } from "./draftSpaces.ts";
@@ -309,6 +310,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   const draftSpaceLimiter = new LinkRateLimiter();
   const pkiLimiter = new LinkRateLimiter();
   const authLimiter = new LinkRateLimiter();
+  const adminFailLimiter = new LinkRateLimiter({ perWindow: 15, windowMs: 60_000 });
   const pkiRelayHandler = config.pkiRelay
     ? createPkiRelayHandler({
         origin: config.pkiRelayOrigin,
@@ -328,7 +330,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   });
   console.error(`[${NAME}] auth: ${auth.statusLine()}`);
   const handler = (req: IncomingMessage, res: ServerResponse) =>
-    handleHttp(req, res, { manager, config, createRoomCode, sheetGrantFor, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, draftSpaces, draftSpaceLimiter, auth, webhooks, metrics, mailer, mailStatus, startedAt, runtime, pkiRelayHandler });
+    handleHttp(req, res, { manager, config, createRoomCode, sheetGrantFor, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, draftSpaces, draftSpaceLimiter, auth, webhooks, metrics, adminFailLimiter, mailer, mailStatus, startedAt, runtime, pkiRelayHandler });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
     : createHttpServer(handler);
@@ -414,6 +416,7 @@ interface HttpCtx {
   auth: AuthService;
   webhooks: WebhookService;
   metrics: { httpRequestsTotal: number };
+  adminFailLimiter: LinkRateLimiter;
   startedAt: number;
   runtime: { port: number; useTls: boolean };
   pkiRelayHandler: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>) | null;
@@ -449,7 +452,12 @@ function dirBytes(dir: string): number {
 }
 
 function isAdmin(req: IncomingMessage, ctx: HttpCtx): boolean {
-  return !!ctx.config.adminToken && req.headers.authorization === `Bearer ${ctx.config.adminToken}`;
+  if (!ctx.config.adminToken) return false;
+  const auth = req.headers.authorization;
+  if (typeof auth !== "string") return false;
+  const expected = createHash("sha256").update(`Bearer ${ctx.config.adminToken}`).digest();
+  const provided = createHash("sha256").update(auth).digest();
+  return timingSafeEqual(provided, expected);
 }
 
 function isWorkspaceManager(req: IncomingMessage, ctx: HttpCtx): boolean {
@@ -461,8 +469,19 @@ function isWorkspaceManager(req: IncomingMessage, ctx: HttpCtx): boolean {
   return !!ctx.store.findActiveScopedToken(hashSecret(raw), ctx.config.workspaceId, "workspace-owner");
 }
 
+const HTML_SECURITY_HEADERS: Record<string, string> = {
+  "content-type": "text/html; charset=utf-8",
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-store",
+  "content-security-policy":
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+};
+
 function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): void {
   ctx.metrics.httpRequestsTotal++;
+  res.setHeader("x-content-type-options", "nosniff");
   const url = new URL(req.url ?? "/", "http://localhost");
   const p = url.pathname;
 
@@ -521,6 +540,16 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
         "content-length": "0",
       });
       return void res.end();
+    }
+    if (p.startsWith("/admin/")) {
+      const managerAllowed = p === "/admin/permissions" || p === "/admin/links" || p === "/admin/links/revoke";
+      const ok = isAdmin(req, ctx) || (managerAllowed && isWorkspaceManager(req, ctx));
+      if (!ok) {
+        if (!ctx.adminFailLimiter.allow(`admin:${req.socket.remoteAddress ?? "?"}`, Date.now())) {
+          return json(res, 429, { error: "too many failed admin auth attempts" });
+        }
+        return json(res, 401, { error: "unauthorized" });
+      }
     }
   }
 
@@ -908,11 +937,16 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     });
   }
 
-  // The admin console (single page). The page itself is public; its data + action
-  // endpoints below require the admin bearer token (the page prompts for it).
+  // The admin console (single page) and optional self-service sign-in page.
   if (req.method === "GET" && p === "/admin") {
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.writeHead(200, HTML_SECURITY_HEADERS);
     res.end(ctx.adminHtml);
+    return;
+  }
+
+  if (req.method === "GET" && p === "/login") {
+    res.writeHead(200, HTML_SECURITY_HEADERS);
+    res.end(LOGIN_HTML);
     return;
   }
 

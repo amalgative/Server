@@ -84,6 +84,7 @@ test("the BUNDLE boots keyless, answers /health, and survives a restart with its
     assert.equal(info.version, VERSION);
     assert.deepEqual({ channel: info.build?.channel, releasedOn: info.build?.releasedOn }, { channel: "release", releasedOn: today }, "the build constant did not reach the bundle");
     assert.equal((await fetch(`${http}/admin`)).status, 200, "admin.html was not found beside the bundle");
+    assert.equal((await fetch(`${http}/login`)).status, 200, "login page did not serve from the bundle");
 
     const first = run.out();
     assert.match(first, /Apache-2\.0 open source/);

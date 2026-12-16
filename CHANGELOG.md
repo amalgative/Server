@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to **Amalgative Server** are documented in this file.
+
+## 0.2.2
+
+### Added
+- **Built-in `/login` page:** Self-contained sign-in page for Email 6-digit OTP and OIDC SSO that displays the issued `ams_...` session token with copy & sign-out controls (zero external assets, never stored in browser storage).
+- **Security headers & admin rate limiting:** Defensive HTTP headers (`Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`) on `/admin` and `/login`, constant-time `timingSafeEqual` bearer comparison, and per-IP failed `/admin/*` rate limiting (429 after 15 misses/min).
+- **`tools/doctor.mjs` CLI & backup/restore verifier:** Offline health & environment check (`npm run doctor -- check`), hot `VACUUM INTO` backups (`backup`), and integrity-checked restores (`restore`).
+- **Concurrency & load tooling:** 24-client multi-product SQLite WAL stress E2E test (`concurrency.e2e.test.ts`) and standalone load benchmark (`tools/bench.mjs`).
+- **Full-tab `/admin` Playwright coverage:** Expanded `tools/admin-probe.mjs` across all 6 tabs (Overview, Huddles, Plan Rooms & Draft Spaces, Live Rooms & Members, Links & Workspace Owner Tokens, Hosts & Identity Summary, Diagnostics, Webhooks, and Audit Log).
+- **Open-source & operations documentation:** Added `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md`, and `docs/DEPLOYMENT.md`.
+
+## 0.2.1
+
+### Added
+- **Redline collaboration enhancements:** Presenter viewport & cursor follow (`POST /huddles/:id/presenter/at`), real-time `planroomState` WebSocket pushes, Plan Room SMTP email invites, and streamed PDF uploads.
+- **Draft Spaces & `VCOMPACT` checkpoints:** Full Draft Spaces HTTP/WS API (`/draft-spaces*`, invites, per-drawing rooms, content-addressed XREF/asset blobs with `ETag`/304) and SQLite-backed `draft_checkpoints`.
+- **Sequence owner tokens & durable history:** Scoped `workspace-owner` tokens (`amw_...`) for `/admin/permissions`, `/admin/links*`, and `/workspace/sheets`; durable `sheet_history` pagination (`before`, `hasMore`); deleted-row cell write refusal (`row-deleted`).
+- **Opt-in Email OTP / Magic-Link & OIDC SSO:** Revocable `ams_...` sessions (`/auth/*`, `/admin/auth/sessions*`) providing cryptographically vouched `AuthResult.identity` on WebSocket rooms and `POST /mcp`.
+- **Operational hardening:** Durable SQLite `audit_log`, SSRF-guarded HMAC-SHA256 outbound webhooks (`/admin/webhooks*`), opt-in Prometheus `GET /metrics`, structured JSON logging (`AMED_LOG_FORMAT=json`), scheduled hot backups, `AMED_STORAGE_WARN_MB` alerts, on-demand `/admin/update-check`, and `infra/service/` templates.
+- **Cloud parity:** `cloud-session-server` dynamic-view resolution against live room sheets + `CloudStore` `SheetHistoryStore` and `ChatStore` implementations.
+
+## 0.2.0
+
+### Added
+- **Per-product handshake versioning:** `product` and `productSchemaVersion` validation on WebSocket `hello` and `GET /info` capability discovery.
+- **Tabbed `/admin` console:** Multi-tab console (`Overview`, `Huddles`, `Plan Rooms`, `Live Rooms & Members`, `Links & Permissions`, `Hosts & Access`, `Email & Diagnostics`), SQLite `VACUUM INTO` hot backups (`POST /admin/backup`), chat export/clear (`/admin/chat*`), and live `AMED_PKI_RELAY` diagnostics.
+- **HTTPS reverse proxy templates:** Turnkey Caddy (`Caddyfile`), Nginx (`nginx.conf`), and Tailscale Serve guide under `infra/proxy/`.
+
+## 0.1.0
+
+### Added
+- Initial Apache-2.0 open-source release of Amalgative Server for Amalgative Redline, Draft, and Sequence (`self-hosted`, `cloud-control-plane`, `cloud-session-server`, and shared `@amalgative/*` protocol/sync/storage packages).

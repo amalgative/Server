@@ -89,7 +89,7 @@ export async function handleRemoteMcpRequest(input: {
     if (!auth) return rpcErr(401, id, -32001, "Unauthorized");
     return rpcOk(id, {
       protocolVersion: "2025-03-26",
-      serverInfo: { name: "amalgative-remote-mcp", version: "0.2.1" },
+      serverInfo: { name: "amalgative-remote-mcp", version: "0.2.2" },
       capabilities: { tools: {} },
     });
   }

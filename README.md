@@ -61,11 +61,11 @@ On first start, `/data/server.env` is created inside the `amed-data` volume with
 
 ## HTTPS Reverse Proxy & Service Wrappers
 
-For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see the turnkey templates in `infra/proxy/` (`Caddyfile` with automatic Let's Encrypt, `nginx.conf`, and Tailscale Serve instructions). For Linux `systemd`, macOS `launchd`, and Windows background services, see `infra/service/`.
+For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see the turnkey templates in `infra/proxy/` (`Caddyfile` with automatic Let's Encrypt, `nginx.conf`, and Tailscale Serve instructions). For Linux `systemd`, macOS `launchd`, and Windows background services, see `infra/service/`. For a complete production runbook and backup/restore instructions (`npm run doctor`), see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Optional Identity (Email OTP & OIDC SSO)
 
-By default, Amalgative Server runs in zero-config LAN join-code mode. Teams needing verifiable user accounts can opt into Email OTP / Magic-Link (`AMED_AUTH_EMAIL=1`) and/or OpenID Connect SSO (`AMED_OIDC_ISSUER`, `AMED_OIDC_CLIENT_ID`). See [docs/IDENTITY.md](docs/IDENTITY.md) for setup details and `/admin` session management.
+By default, Amalgative Server runs in zero-config LAN join-code mode. Teams needing verifiable user accounts can opt into Email OTP / Magic-Link (`AMED_AUTH_EMAIL=1`) and/or OpenID Connect SSO (`AMED_OIDC_ISSUER`, `AMED_OIDC_CLIENT_ID`), or direct users to `GET /login`. See [docs/IDENTITY.md](docs/IDENTITY.md) for setup details and `/admin` session management.
 
 ## Repository Layout
 
@@ -77,19 +77,22 @@ packages/
   storage      RoomStore adapters (memory, sqlite, cloud Postgres/Redis/S3)
   licensing    entitlement & connect ticket helpers (optional for multi-tenant cloud)
 apps/
-  self-hosted           single-node server + SQLite + Huddles + Plan Room + /admin + PKI relay
+  self-hosted           single-node server + SQLite + Huddles + Plan Room + /admin + /login + PKI relay
   cloud-control-plane   multi-node room routing, tickets, operator console
   cloud-session-server  stateless WebSocket session worker
 docs/
   API.md
   CLIENT_INTEGRATION.md
+  DEPLOYMENT.md
   HUDDLE.md
   IDENTITY.md
   PLANROOM.md
 tools/
+  admin-probe.mjs       Playwright browser + mutation verifier for /admin
+  bench.mjs             multi-client WebSocket load generator
+  doctor.mjs            SQLite integrity check, hot backup & verified restore CLI
   package-server.mjs    cross-platform release zip bundler (Node 24 LTS)
   publicSnapshot.mjs    clean open-source snapshot exporter & hygiene scanner
-  admin-probe.mjs       Playwright browser + mutation verifier for /admin
 ```
 
 ## Testing

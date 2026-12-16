@@ -22,6 +22,7 @@
 
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -126,6 +127,22 @@ async function run({ mutation = null, shot = null, headed = false, log = console
   const pw = await loadPlaywright();
   const { startSelfHostedServer } = await import(pathToFileURL(join(ROOT, "apps/self-hosted/src/server.ts")).href);
   const relay = await fakeRelay();
+  const webhookHits = [];
+  const webhookSrv = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      webhookHits.push({
+        event: String(req.headers["x-amalgative-event"] ?? ""),
+        sig: String(req.headers["x-amalgative-signature-256"] ?? ""),
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise((r) => webhookSrv.listen(0, "127.0.0.1", r));
+  const webhookUrl = `http://127.0.0.1:${webhookSrv.address().port}/hook`;
   const dataDir = mkdtempSync(join(tmpdir(), "admin-probe-"));
   const server = await startSelfHostedServer({
     host: "127.0.0.1", port: 0, dataDir, licenseKey: undefined, licensePubKey: undefined, dev: true, joinCode: "",
@@ -175,6 +192,7 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     await call("POST", `/huddles/${hD.huddleId}/retention`, { days: null }, hostD);
     const pr = (await call("POST", "/planrooms", { title: "Tower A drawings", identity: "bo@firm.example", mode: "invite" })).body;
     const pr2 = (await call("POST", "/planrooms", { title: "Old tender set", identity: "bo@firm.example", mode: "open" })).body;
+    const ds = (await call("POST", "/draft-spaces", { title: "Structural XREFs", identity: "cy@firm.example", mode: "open" })).body;
 
     /* ── open the page, as served (or mutated) ──────────────────────────────── */
     const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 } });
@@ -195,6 +213,12 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     check(/Apache-2\.0/.test(await page.locator("#licenseBadge").innerText()), "the header shows Apache-2.0");
     check((await page.locator("#statStorage").innerText()).includes("KB") || (await page.locator("#statStorage").innerText()).includes("B"), "the status bar shows SQLite/storage footprint");
     check((await page.locator("#statUrl [data-act=copy-text]").count()) === 1, "the status bar has a Copy button for the server URL");
+    check((await page.locator("#statVersion").innerText()).trim().length > 0 && (await page.locator("#overviewKpis .kpi").count()) >= 4, "Overview renders version and KPI cards");
+    const assertNoOverflow = async (tabName) => {
+      const ov = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      check(ov <= 0, `${tabName}: no horizontal scroll at 1000 px (overflow ${ov}px)`);
+    };
+    await assertNoOverflow("Overview");
 
     /* ── Overview: generate room join code + Copy button ───────────────────── */
     await page.fill("#roomInput", "project:probe-room");
@@ -239,6 +263,8 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     const shared = await page.locator("#sharedHostCode").innerText();
     check(/Shared host code: set/.test(shared), "the page says a shared host code is set");
     check(!(await page.content()).includes(SHARED_HOST_CODE), "the page never shows the shared host code itself");
+    check(/Mode:\s*off/.test(await page.locator("#authSummary").innerText()), "Hosts & Access displays Identity mode summary");
+    await assertNoOverflow("Hosts & Access");
 
     await page.fill("#hostIdentity", "Cy@Firm.example");
     await page.click("#issueHostBtn");
@@ -355,6 +381,42 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     await page.waitForSelector("#planroomsMsg.ok");
     check((await planroomRow(pr2.planroomId)).state === "deleted", "over HTTP: confirmed, the Plan Room is deleted");
     check((await call("POST", "/planrooms/join", { code: pr2.code, identity: "x@firm.example" }, null)).status === 410, "over HTTP: its code answers 410");
+    await assertNoOverflow("Plan Rooms & Draft Spaces");
+
+    /* ── Draft Spaces: re-key and delete ───────────────────────────────────── */
+    await page.waitForSelector(`tr[data-draftspace="${ds.spaceId}"]`);
+    check(/Structural XREFs/.test(await page.locator("#draftSpacesBody").innerText()), "Draft Space is listed");
+    await page.click(`tr[data-draftspace="${ds.spaceId}"] [data-act=rekey-draftspace]`);
+    await page.waitForSelector("#confirmDlg[open]");
+    await page.click("#confirmOk");
+    await page.waitForSelector("#draftSpaceOnce:not(.hidden) [data-secret]");
+    const dsKey = (await page.locator("#draftSpaceOnce [data-secret]").innerText()).trim();
+    check((await call("POST", "/draft-spaces/join", { code: ds.code, identity: "cy@firm.example", hostKey: dsKey }, null)).body.role === "host", "over HTTP: the Draft Space key the page showed makes its holder the host");
+    await page.click("#draftSpaceOnce [data-act=close-once]");
+    await page.click(`tr[data-draftspace="${ds.spaceId}"] [data-act=delete-draftspace]`);
+    await page.waitForSelector("#confirmDlg[open]");
+    await page.click("#confirmOk");
+    await page.waitForSelector("#draftSpacesMsg.ok");
+    check((await call("POST", "/draft-spaces/join", { code: ds.code, identity: "x@firm.example" }, null)).status === 410, "over HTTP: deleted Draft Space answers 410");
+
+    /* ── Links & Permissions: mint & revoke Sequence owner token ───────────── */
+    await page.click("#tab-links");
+    await page.waitForSelector("#panel-links:not(.hidden)");
+    await page.fill("#ownerTokenLabel", "Probe Sequence PM");
+    await page.click("#issueOwnerTokenBtn");
+    await page.waitForSelector("#ownerTokenOnce:not(.hidden) [data-secret]");
+    const ownTok = (await page.locator("#ownerTokenOnce [data-secret]").innerText()).trim();
+    check(ownTok.startsWith("amw_"), `Workspace Owner Token minted (${ownTok.slice(0, 8)}…)`);
+    check((await call("GET", "/workspace/sheets", undefined, ownTok)).status === 200, "over HTTP: minted owner token can read /workspace/sheets");
+    await page.click("#ownerTokenOnce [data-act=close-once]");
+    check(!(await page.content()).includes(ownTok), "Done removes the owner token from the page");
+    const ownId = (await call("GET", "/admin/owner-tokens")).body.tokens.find((t) => t.label === "Probe Sequence PM").id;
+    await page.click(`#ownerTokensBody [data-act=revoke-owner-token][data-id="${ownId}"]`);
+    await page.waitForSelector("#confirmDlg[open]");
+    await page.click("#confirmOk");
+    await page.waitForSelector("#ownerTokensMsg.ok");
+    check((await call("GET", "/workspace/sheets", undefined, ownTok)).status === 401, "over HTTP: revoked owner token returns 401");
+    await assertNoOverflow("Links & Permissions");
 
     /* ── Live Rooms & Members tab ──────────────────────────────────────────── */
     await page.click("#tab-rooms");
@@ -363,6 +425,7 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     await page.click("#addMemberBtn");
     await page.waitForSelector("#membersBody code:text('member@firm.example')");
     check((await call("GET", "/admin/state")).body.members.some((m) => m.id === "member@firm.example"), "over HTTP: member added via Live Rooms & Members tab");
+    await assertNoOverflow("Live Rooms & Members");
 
     /* ── Email & Diagnostics: what went where, observed at the relay; and a refusal ── */
     await page.click("#tab-diagnostics");
@@ -385,6 +448,29 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     check(/not a single mail address/.test(bad) && /HTTP 400/.test(bad), `a refused test shows the server's reason: “${bad}”`);
     check(!relay.got.some((m) => m.to.some((t) => /b@y\.example/.test(t))), "at the relay: nothing was sent to the second address");
 
+    /* ── Diagnostics: Outbound Webhooks + Audit Log ────────────────────────── */
+    await page.fill("#webhookUrl", webhookUrl);
+    await page.click("#addWebhookBtn");
+    await page.waitForSelector("#webhookOnce:not(.hidden) [data-secret]");
+    const whSecret = (await page.locator("#webhookOnce [data-secret]").innerText()).trim();
+    check(whSecret.startsWith("whsec_"), "Webhook signing secret shown once on creation");
+    await page.click("#webhookOnce [data-act=close-once]");
+    const whId = (await call("GET", "/admin/webhooks")).body.webhooks[0].id;
+    await page.click(`#webhooksBody [data-act=test-webhook][data-id="${whId}"]`);
+    await page.waitForSelector("#webhooksMsg.ok");
+    check(webhookHits.some((h) => h.event === "webhook.test"), "webhook receiver observed signed webhook.test delivery");
+    await page.click(`#webhooksBody [data-act=delete-webhook][data-id="${whId}"]`);
+    await page.waitForSelector("#confirmDlg[open]");
+    await page.click("#confirmOk");
+    await page.waitForSelector("#webhooksMsg.ok");
+    check((await call("GET", "/admin/webhooks")).body.webhooks.length === 0, "over HTTP: deleted webhook removed");
+
+    await page.fill("#auditFilter", "owner_token.created");
+    const auditText = await page.locator("#auditBody").innerText();
+    check(/owner_token\.created/.test(auditText), "Audit Log shows filtered owner_token.created event");
+    await page.fill("#auditFilter", "");
+    await assertNoOverflow("Email & Diagnostics");
+
     /* ── layout ────────────────────────────────────────────────────────────── */
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(overflow <= 0, `no horizontal page scroll at a 1000 px window (overflow ${overflow}px)`);
@@ -396,6 +482,8 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     await browser.close();
     await server.close();
     await relay.close();
+    webhookSrv.closeAllConnections?.();
+    await new Promise((r) => webhookSrv.close(r));
     rmSync(dataDir, { recursive: true, force: true });
   }
 }
