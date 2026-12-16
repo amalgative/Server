@@ -17,15 +17,16 @@
  */
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { RoomManager, DEFAULT_MANAGER_CONFIG } from "@amalgative/sync-core";
 import { attachWsHost, type Authorizer } from "@amalgative/ws-host";
 import { verifyTicket, SeatMeter, metersASeat } from "@amalgative/licensing";
 import { MemoryStore, CloudStore, FakePg, FakeRedis, FakeS3, type RoomStore, type PermissionStore } from "@amalgative/storage";
-import { resolveGrant } from "@amalgative/protocol";
+import { PRODUCT_SCHEMA_VERSIONS, resolveGrant } from "@amalgative/protocol";
 import { loadConfig, usesFakes, type SessionConfig } from "./config.ts";
 
 const NAME = "amalgative-session-server";
+const VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
 export interface SessionHandle {
   url: string;
@@ -130,6 +131,17 @@ export async function startSessionServer(
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, rooms: manager.size() }));
+    } else if (req.url === "/info") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          name: NAME,
+          version: VERSION,
+          license: "Apache-2.0",
+          rooms: manager.size(),
+          schemas: PRODUCT_SCHEMA_VERSIONS,
+        }),
+      );
     } else {
       res.writeHead(404);
       res.end();
@@ -167,13 +179,35 @@ export async function startSessionServer(
     manager,
     async close() {
       if (heartbeat) clearInterval(heartbeat);
-      wss.close();
-      await manager.shutdown();
-      await store.close();
+      if (wss.clients.size > 0) {
+        for (const ws of wss.clients) {
+          if (ws.readyState === 1) {
+            try {
+              ws.close(1001, "server_shutdown");
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        const deadline = Date.now() + 500;
+        while (wss.clients.size > 0 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        for (const ws of wss.clients) {
+          try {
+            ws.terminate();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => {
         httpServer.close(() => resolve());
         httpServer.closeAllConnections?.();
       });
+      await manager.shutdown();
+      await store.close();
     },
   };
 }
@@ -208,10 +242,21 @@ export async function startSessionServer(
 const invokedDirectly =
   process.argv[1] !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
 if (invokedDirectly) {
-  startSessionServer(loadConfig()).catch((e) => {
-    console.error(e);
-    process.exit(1);
-  });
+  startSessionServer(loadConfig())
+    .then((handle) => {
+      let closing = false;
+      const stop = () => {
+        if (closing) return;
+        closing = true;
+        handle.close().then(() => process.exit(0), () => process.exit(1));
+      };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+    })
+    .catch((e) => {
+      console.error(e);
+      process.exit(1);
+    });
 }
 
 // Keep MemoryStore importable for a lightweight local run without the cloud path.

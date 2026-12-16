@@ -37,7 +37,7 @@ See `.env.example` for all configuration options including TLS (`AMED_TLS_CERT` 
 
 ## Prebuilt Releases & GHCR
 
-Standalone release ZIP bundles (Windows x64, macOS Apple Silicon/Intel, Linux x64 — each with a bundled official Node 24 LTS runtime and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/amalgative/Server/releases/latest).
+Standalone release ZIP bundles (Windows x64/ARM64, macOS Apple Silicon/Intel, Linux x64/ARM64 — each with a bundled official Node 24 LTS runtime and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/amalgative/Server/releases/latest).
 
 Multi-arch container images (`linux/amd64`, `linux/arm64`) are published to GHCR:
 

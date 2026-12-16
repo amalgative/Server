@@ -47,9 +47,11 @@ const NODE_DIST = "https://nodejs.org/dist";
 /** Our target name → nodejs.org archive platform, the manifest key, and the binary's path. */
 export const TARGETS = {
   "windows-x64": { dist: "win-x64", ext: "zip", key: "windows", bin: "node.exe", out: "node/node.exe" },
+  "windows-arm64": { dist: "win-arm64", ext: "zip", key: "windows-arm64", bin: "node.exe", out: "node/node.exe" },
   "macos-arm64": { dist: "darwin-arm64", ext: "tar.gz", key: "macos", bin: "bin/node", out: "node/bin/node" },
   "macos-x64": { dist: "darwin-x64", ext: "tar.gz", key: "macos-intel", bin: "bin/node", out: "node/bin/node" },
   "linux-x64": { dist: "linux-x64", ext: "tar.gz", key: "linux", bin: "bin/node", out: "node/bin/node" },
+  "linux-arm64": { dist: "linux-arm64", ext: "tar.gz", key: "linux-arm64", bin: "bin/node", out: "node/bin/node" },
 };
 
 // ── args ─────────────────────────────────────────────────────────────────────

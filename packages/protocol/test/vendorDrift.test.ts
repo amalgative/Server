@@ -127,6 +127,7 @@ import {
   PLANROOM_SCHEMA_VERSION,
   PLANROOM_STATES,
 } from "../src/planroom.ts";
+import { DRAFT_SPACE_INVITE_ROLES, DRAFT_SPACE_MODES, DRAFT_SPACE_ROLES } from "../src/draftSpaces.ts";
 import { CHAT_BODY_MAX, ChatMessageSchema } from "../src/chat.ts";
 
 
@@ -766,4 +767,83 @@ test("⚠⚠ (13) Redline's mirrored live chat schema and WS frames match this r
       `Redline's collabProtocol.ts no longer declares live chat frame "${tag}"`,
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// (14) Self-hosted Identity (`/auth/*` + `/info`) ↔ Redline, Draft, Sequence
+// ---------------------------------------------------------------------------
+
+const REDLINE_AUTH = "amalgative_redline/src/ipc/serverAuthClient.ts";
+const DRAFT_AUTH = "amalgative_draft/src/net/serverAuth.ts";
+const SEQUENCE_INFO = "amalgative_sequence/src/sync/serverInfo.ts";
+
+test("⚠⚠ (14) Redline, Draft, and Sequence agree on /info, /auth/* routes, and auth modes", (t) => {
+  const redline = readSibling(REDLINE_AUTH);
+  const draft = readSibling(DRAFT_AUTH);
+  const sequence = readSibling(SEQUENCE_INFO);
+  if (redline === null || draft === null || sequence === null) {
+    return t.skip(`sibling auth clients not all present at ${sibling(REDLINE_AUTH)}`);
+  }
+
+  for (const [label, src] of [
+    ["Redline", redline],
+    ["Draft", draft],
+    ["Sequence", sequence],
+  ] as const) {
+    for (const route of ["/auth/config", "/auth/email/start", "/auth/email/verify", "/auth/session", "/auth/logout"]) {
+      assert.ok(src.includes(route), `${label} auth client missing route ${route}`);
+    }
+    for (const mode of ['"off"', '"optional"', '"required"']) {
+      assert.ok(src.includes(mode), `${label} auth client missing mode ${mode}`);
+    }
+  }
+  assert.ok(redline.includes('"/info"') || redline.includes("/info`"), "Redline missing /info endpoint");
+  assert.ok(sequence.includes('"/info"') || sequence.includes("/info`"), "Sequence missing /info endpoint");
+});
+
+// ---------------------------------------------------------------------------
+// (15) Draft Spaces HTTP client ↔ `draftSpaces.ts`
+// ---------------------------------------------------------------------------
+
+const DRAFT_SPACES_CLIENT = "amalgative_draft/src/net/draftSpacesClient.ts";
+
+test("⚠⚠ (15) Draft's Draft Spaces HTTP client matches draftSpaces.ts routes and roles", (t) => {
+  const src = readSibling(DRAFT_SPACES_CLIENT);
+  if (src === null) return t.skip(`Draft checkout not present at ${sibling(DRAFT_SPACES_CLIENT)}`);
+
+  for (const seg of ["/draft-spaces", "/draft-spaces/join", "/drawings", "/invites", "/invites/remove", "/checkpoint", "/assets", "/delete"]) {
+    assert.ok(src.includes(seg), `Draft's draftSpacesClient.ts missing route segment ${seg}`);
+  }
+  for (const m of DRAFT_SPACE_MODES) {
+    assert.ok(src.includes(`"${m}"`), `Draft's draftSpacesClient.ts missing mode "${m}"`);
+  }
+  for (const r of DRAFT_SPACE_INVITE_ROLES) {
+    assert.ok(src.includes(`"${r}"`), `Draft's draftSpacesClient.ts missing invite role "${r}"`);
+  }
+  for (const r of DRAFT_SPACE_ROLES) {
+    assert.ok(src.includes(`"${r}"`), `Draft's draftSpacesClient.ts missing role "${r}"`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// (16) Sequence Workspace Discovery (`permissionsApi.ts` + `transport.ts` + `protocol.ts`)
+// ---------------------------------------------------------------------------
+
+const SEQUENCE_PERMS_API = "amalgative_sequence/src/sync/permissionsApi.ts";
+const SEQUENCE_TRANSPORT = "amalgative_sequence/src/sync/transport.ts";
+const SEQUENCE_PROTOCOL = "amalgative_sequence/src/sync/protocol.ts";
+
+test("⚠⚠ (16) Sequence's permissions API and WS handshake align with Server", (t) => {
+  const permsSrc = readSibling(SEQUENCE_PERMS_API);
+  const transSrc = readSibling(SEQUENCE_TRANSPORT);
+  const protoSrc = readSibling(SEQUENCE_PROTOCOL);
+  if (permsSrc === null || transSrc === null || protoSrc === null) {
+    return t.skip(`Sequence checkout not present at ${sibling(SEQUENCE_PERMS_API)}`);
+  }
+
+  assert.ok(permsSrc.includes("/workspace/sheets"), "Sequence permissionsApi.ts missing /workspace/sheets");
+  assert.ok(permsSrc.includes("/admin/permissions"), "Sequence permissionsApi.ts missing /admin/permissions");
+  assert.ok(protoSrc.includes('CLIENT_PRODUCT = "sequence"'), 'Sequence protocol.ts must declare CLIENT_PRODUCT = "sequence"');
+  assert.ok(transSrc.includes("product: CLIENT_PRODUCT"), "Sequence transport.ts must send product on hello");
+  assert.ok(transSrc.includes('"row-deleted"'), "Sequence transport.ts must handle row-deleted refusals");
 });

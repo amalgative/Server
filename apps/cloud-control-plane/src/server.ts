@@ -17,15 +17,16 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import { readFileSync, realpathSync } from "node:fs";
-import { createPublicKey } from "node:crypto";
+import { createPublicKey, createHash, timingSafeEqual } from "node:crypto";
 import { issueTicket, verify as verifyLicense, isActive, PRICES, billing } from "@amalgative/licensing";
-import { effectiveRole, groupsOf, parseRoomId, serverRole, type WireRole } from "@amalgative/protocol";
+import { effectiveRole, groupsOf, parseRoomId, PRODUCT_SCHEMA_VERSIONS, serverRole, type WireRole } from "@amalgative/protocol";
 import { PgPermissionStore, type PermissionStore, type PgQuery } from "@amalgative/storage";
 import { loadConfig, type ControlPlaneConfig } from "./config.ts";
 import { TenantStore } from "./tenants.ts";
 import { SessionPool } from "./pool.ts";
 
 const NAME = "amalgative-control-plane";
+const VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
 export interface ControlPlaneHandle {
   url: string;
@@ -128,7 +129,12 @@ interface Ctx {
 }
 
 function isOperator(req: IncomingMessage, ctx: Ctx): boolean {
-  return !!ctx.config.operatorToken && req.headers.authorization === `Bearer ${ctx.config.operatorToken}`;
+  if (!ctx.config.operatorToken) return false;
+  const auth = req.headers.authorization;
+  if (typeof auth !== "string") return false;
+  const expected = createHash("sha256").update(`Bearer ${ctx.config.operatorToken}`).digest();
+  const provided = createHash("sha256").update(auth).digest();
+  return timingSafeEqual(provided, expected);
 }
 
 async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promise<void> {
@@ -136,6 +142,14 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
   const path = url.pathname;
 
   if (req.method === "GET" && path === "/health") return json(res, 200, { ok: true });
+  if (req.method === "GET" && path === "/info") {
+    return json(res, 200, {
+      name: NAME,
+      version: VERSION,
+      license: "Apache-2.0",
+      schemas: PRODUCT_SCHEMA_VERSIONS,
+    });
+  }
 
   // ── Operator console (single page + its data/action endpoints) ──────────────
   if (req.method === "GET" && path === "/console") {
@@ -417,8 +431,19 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 const invokedDirectly =
   process.argv[1] !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
 if (invokedDirectly) {
-  startControlPlane(loadConfig()).catch((e) => {
-    console.error(e);
-    process.exit(1);
-  });
+  startControlPlane(loadConfig())
+    .then((handle) => {
+      let closing = false;
+      const stop = () => {
+        if (closing) return;
+        closing = true;
+        handle.close().then(() => process.exit(0), () => process.exit(1));
+      };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+    })
+    .catch((e) => {
+      console.error(e);
+      process.exit(1);
+    });
 }

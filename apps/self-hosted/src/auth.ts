@@ -361,7 +361,7 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
     if (!sent.ok) {
       return { status: sent.reason === "off" ? 503 : 502, body: { error: sent.error } };
     }
-    return { status: 200, body: { ok: true, challengeId, expiresInSec: CHALLENGE_TTL_MS / 1000 } };
+    return { status: 200, body: { ok: true, challengeId, expiresInSec: CHALLENGE_TTL_MS / 1000, expiresAt: challenge.expiresAt } };
   }
 
   function verifyEmail(req: { body: unknown; ip: string }): AuthHttpResult {

@@ -2,6 +2,14 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.4
+
+### Added & Fixed
+- **Live cross-suite client verification & expanded drift guards:** Added `apps/self-hosted/test/crossSuite.e2e.test.ts` running the actual **Redline** (`serverAuthClient.ts`), **Draft** (`draftSpacesClient.ts` + `serverAuth.ts`), and **Sequence** (`serverInfo.ts` + `permissionsApi.ts`) client modules end-to-end against a booted server, and added couplings `(14)`–`(16)` to `packages/protocol/test/vendorDrift.test.ts`.
+- **Auth & diagnostics parity fixes:** `POST /auth/email/start` now returns both `expiresInSec` (Redline) and `expiresAt` (Draft/Sequence), and `GET /admin/diagnostics` reads `draftSpaces.length` accurately.
+- **Linux & Windows ARM64 standalone ZIPs:** Extended `tools/package-server.mjs` (and release bundles) to build `linux-arm64` and `windows-arm64` alongside `windows-x64`, `macos-arm64`, `macos-x64`, and `linux-x64`.
+- **Cloud control-plane & session-server parity:** Added `GET /info` to both cloud servers, constant-time `timingSafeEqual` operator auth on `cloud-control-plane`, graceful WS `1001` (`server_shutdown`) drain on `cloud-session-server`, and `SIGINT`/`SIGTERM` handlers on both.
+
 ## 0.2.3
 
 ### Added

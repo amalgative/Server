@@ -1,4 +1,4 @@
-# Release bundles (4 platforms) and multi-arch GHCR container image for Amalgative Server.
+# Release bundles (6 platforms) and multi-arch GHCR container image for Amalgative Server.
 
 name: release
 

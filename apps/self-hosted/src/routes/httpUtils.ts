@@ -445,8 +445,8 @@ export async function buildDiagnosticsBundle(ctx: HttpCtx): Promise<Record<strin
       planrooms: Array.isArray((planroomsRes.body as { planrooms?: unknown[] })?.planrooms)
         ? (planroomsRes.body as { planrooms: unknown[] }).planrooms.length
         : 0,
-      draftSpaces: Array.isArray((draftSpacesRes.body as { spaces?: unknown[] })?.spaces)
-        ? (draftSpacesRes.body as { spaces: unknown[] }).spaces.length
+      draftSpaces: Array.isArray((draftSpacesRes.body as { draftSpaces?: unknown[] })?.draftSpaces)
+        ? (draftSpacesRes.body as { draftSpaces: unknown[] }).draftSpaces.length
         : 0,
       members: ctx.store.listMembers().length,
       webhooks: ctx.webhooks.listWebhooks().length,
