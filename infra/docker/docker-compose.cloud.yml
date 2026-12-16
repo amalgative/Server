@@ -1,0 +1,59 @@
+# Local cloud topology (control-plane + session-server + Postgres + Redis + MinIO).
+# From the repo root:
+#   docker compose -f infra/docker/docker-compose.cloud.yml up --build
+#
+# NOTE: the session-server here runs with the in-memory CLOUD FAKES (no
+# DATABASE_URL) so the stack comes up with zero extra deps — the automated cloud
+# smoke test (`npm test`) is the verified path. To exercise the REAL adapters,
+# add the drivers to the image (see infra/docker/Dockerfile) and set DATABASE_URL
+# / REDIS_URL / S3_* on the session-server service below.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: amed
+      POSTGRES_PASSWORD: amed
+      POSTGRES_DB: amed
+    ports: ["5432:5432"]
+
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports: ["9000:9000", "9001:9001"]
+
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+      args: { APP: cloud-control-plane }
+    environment:
+      AMED_CP_PORT: "8080"
+      AMED_TICKET_SECRET: dev-ticket-secret
+      AMED_SESSION_PUBLIC_URL: ws://session-server:8790
+    ports: ["8080:8080"]
+    depends_on: [postgres, redis]
+
+  session-server:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+      args: { APP: cloud-session-server }
+    environment:
+      AMED_SESSION_PORT: "8790"
+      AMED_SESSION_PUBLIC_URL: ws://session-server:8790
+      AMED_TICKET_SECRET: dev-ticket-secret
+      AMED_CP_URL: http://control-plane:8080
+      # Flip these on (and add drivers) for the real adapters:
+      # DATABASE_URL: postgres://amed:amed@postgres:5432/amed
+      # REDIS_URL: redis://redis:6379
+      # S3_BUCKET: amed-collab
+      # S3_ENDPOINT: http://minio:9000
+    ports: ["8790:8790"]
+    depends_on: [control-plane, postgres, redis, minio]

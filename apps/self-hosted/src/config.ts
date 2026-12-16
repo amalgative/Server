@@ -1,0 +1,88 @@
+/** Self-hosted server config, all from env (12-factor). Defaults suit a LAN host. */
+export interface SelfHostedConfig {
+  host: string;
+  port: number;
+  /** Directory for the SQLite room DB + embedded PDFs. */
+  dataDir: string;
+  /** Optional legacy license key field (not required under Apache-2.0). */
+  licenseKey: string | undefined;
+  /** Optional legacy license public key field (not required under Apache-2.0). */
+  licensePubKey: string | undefined;
+  /** Optional dev convenience flag (no key check required either way). */
+  dev: boolean;
+  /** Server-wide join code required from every client (empty = open on the LAN). */
+  joinCode: string;
+  /** Bearer token for the admin HTTP API (per-room code creation). */
+  adminToken: string;
+  /** Cap on concurrently-live rooms (0 = unlimited). */
+  maxRooms: number;
+  /** Per-room membership cap. */
+  maxMembersPerRoom: number;
+  /** TLS cert + key paths — set BOTH to serve wss:// instead of ws://. */
+  tlsCertPath: string | undefined;
+  tlsKeyPath: string | undefined;
+  /** Only listed identities may join (invite-only). false = open (code only). */
+  allowlistOnly: boolean;
+  /**
+   * Which workspace this server IS — `amalgative_manage` D15(i), decided
+   * 2026-07-30.
+   *
+   * ⚠ **A self-hosted server is a firm, so it has exactly one.** A room id carries
+   * a project and never a workspace, and Manage's permission model is per
+   * workspace; on cloud the tenant is the same boundary under another name. The
+   * cost is stated rather than hidden: one self-hosted server cannot host two
+   * firms without a migration, and that is the deployment this product is for.
+   */
+  workspaceId: string;
+  /**
+   * `AMED_HOST_CODE` — a shared code any holder may CREATE Huddles with (docs/HUDDLE.md
+   * §A3.4). Empty means none: then only the admin, and people the admin has added with
+   * a personal code, may create. ⚠ Optional in the type so existing configs keep working.
+   */
+  hostCode?: string;
+  /** `AMED_MAX_PDF_MB` — the largest document a Huddle accepts. Default 250 (§A6). */
+  maxPdfMb?: number;
+  /**
+   * `AMED_SMTP_URL` — `smtps://user:pass@host:465` or `smtp://user:pass@host:587`
+   * (docs/HUDDLE.md §A9.1). Empty = email OFF. ⚠⚠ **Carries a PASSWORD: never log it,
+   * never echo it, never put it in an error.** Read it only through `mail.ts`
+   * (`parseMailSettings`, `mailStatusLine`). ⚠ Optional so existing configs keep working.
+   */
+  smtpUrl?: string;
+  /** `AMED_MAIL_FROM` — `"Amalgative Huddle" <huddle@firm.example>`. Required when SMTP is on. */
+  mailFrom?: string;
+  /**
+   * `AMED_PUBLIC_URL` — where RECIPIENTS reach this server. ⚠ Required for any link in
+   * a mail: behind NAT or Tailscale the server cannot know its own reachable name.
+   */
+  publicUrl?: string;
+}
+
+function num(v: string | undefined, dflt: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) && v !== undefined && v !== "" ? n : dflt;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConfig {
+  return {
+    host: env.AMED_SERVER_HOST ?? "0.0.0.0",
+    port: num(env.AMED_SERVER_PORT, 8788),
+    dataDir: env.AMED_DATA_DIR ?? "./data",
+    licenseKey: env.AMED_LICENSE_KEY,
+    licensePubKey: env.AMED_LICENSE_PUBKEY?.replace(/\\n/g, "\n"),
+    dev: env.AMED_DEV === "1",
+    joinCode: env.AMED_JOIN_CODE ?? "",
+    adminToken: env.AMED_ADMIN_TOKEN ?? "",
+    maxRooms: num(env.AMED_MAX_ROOMS, 0),
+    maxMembersPerRoom: num(env.AMED_MAX_MEMBERS, 50),
+    tlsCertPath: env.AMED_TLS_CERT,
+    tlsKeyPath: env.AMED_TLS_KEY,
+    allowlistOnly: env.AMED_ALLOWLIST_ONLY === "1",
+    workspaceId: env.AMED_WORKSPACE_ID || "default",
+    hostCode: env.AMED_HOST_CODE ?? "",
+    maxPdfMb: num(env.AMED_MAX_PDF_MB, 250),
+    smtpUrl: env.AMED_SMTP_URL ?? "",
+    mailFrom: env.AMED_MAIL_FROM ?? "",
+    publicUrl: env.AMED_PUBLIC_URL ?? "",
+  };
+}

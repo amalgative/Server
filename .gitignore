@@ -1,0 +1,22 @@
+node_modules/
+dist/
+*.log
+.env
+.env.*
+!.env.example
+
+# self-hosted data (SQLite rooms + embedded PDFs)
+data/
+*.amed-server
+
+# licensing dev keys — never commit real signing keys
+keys/*.pem
+keys/*.key
+.license-store.json
+
+# terraform
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/*.tfvars
+!infra/terraform/*.tfvars.example

@@ -1,0 +1,53 @@
+# The gate — `npm test` and `npm run typecheck`, on every push to main and every PR.
+#
+# ⚠⚠ **This repo had no CI at all until 2026-08-05.** Both gates are named in its
+# README and in `amalgative_manage`'s handoff as the things to run on every commit, and
+# nothing ran them: every pull request merged with nothing checked. `amalgative_manage`'s
+# own gate file makes the argument this one inherits — *"the point of a gate nobody runs
+# is nil, and 'green locally' is a claim about one machine on one afternoon."*
+#
+# ⚠ **`npm test` here does NOT typecheck first**, unlike `amalgative_manage`'s, where
+# `npm test` runs `tsc --noEmit` deliberately because tsx does not typecheck and 119
+# green tests once hid four real type errors. This repo runs its tests through Node's
+# own TypeScript stripping, which likewise checks nothing. So `typecheck` is a separate
+# step, and it runs **first** — a type error should be reported as a type error rather
+# than as whichever test happens to trip over it.
+#
+# ⚠ Actions pinned at v5, not v4: v4 targets Node 20, which GitHub has deprecated and is
+# already force-running on Node 24 with a warning on every run. A warning today is a
+# failure at some later date, on a day nobody chose.
+#
+# ## ⚠⚠ This gate does NOT assert the skip count — and must not
+#
+# The vendored-schema drift tests read a SIBLING CHECKOUT and skip when it is absent, by
+# design, so a bare clone stays green. This job checks out one repo, so those tests
+# **will** skip here and that is correct.
+#
+# **Do not "fix" that by adding `# skipped 0` to this job** — it would fail on every run,
+# because the siblings are private and are not checked out here. The skip count is
+# asserted in `couplings.yml`, which checks out the siblings for exactly that purpose.
+# Two jobs, because they answer two different questions: this one asks whether the code
+# is correct, that one asks whether the couplings were compared at all.
+
+name: gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  typescript:
+    name: typecheck, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # ⚠ First, and on its own: Node's type stripping does not check types, so
+      # nothing else in this job would catch a type error.
+      - run: npm run typecheck
+      - run: npm test

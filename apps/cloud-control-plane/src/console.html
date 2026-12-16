@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Amalgative Cloud — Operator Console</title>
+<style>
+  :root {
+    --bg: #0b0f1a; --panel: #141a29; --line: #232b3d; --fg: #e8edf6;
+    --muted: #8a95ac; --accent: #58a6ff; --good: #3fb950; --warn: #d29922; --bad: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--fg); }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 24px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); }
+  .dot.ok { background: var(--good); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 14px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
+  .stat { background: #0c1220; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .stat .n { font-size: 28px; font-weight: 700; }
+  .stat .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  input, button { font: inherit; }
+  input { background: #0c1220; border: 1px solid var(--line); color: var(--fg); border-radius: 6px; padding: 7px 10px; }
+  button { background: var(--accent); color: #06101f; border: 0; border-radius: 6px; padding: 7px 13px; font-weight: 600; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .tag { display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 12px; border: 1px solid var(--line); }
+  .tag.good { color: var(--good); } .tag.bad { color: var(--bad); } .tag.warn { color: var(--warn); }
+  .muted { color: var(--muted); } code { background: #0c1220; padding: 2px 6px; border-radius: 5px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="statusDot"></span>
+  <h1>Amalgative Cloud — Operator Console</h1>
+  <span style="flex:1"></span>
+  <button class="ghost" onclick="refresh()">Refresh</button>
+</header>
+<main>
+  <div class="card" id="authCard">
+    <h2>Operator token</h2>
+    <p class="muted">Set <code>AMED_OPERATOR_TOKEN</code> on the control-plane, then paste it here.</p>
+    <div class="row">
+      <input id="tokenInput" type="password" placeholder="operator token" style="flex:1;min-width:220px" />
+      <button onclick="saveToken()">Connect</button>
+    </div>
+    <p id="authMsg" class="muted"></p>
+  </div>
+
+  <div class="card hidden" id="metricsCard">
+    <h2>Fleet</h2>
+    <div class="stats" id="stats"></div>
+    <p class="muted" style="margin:12px 0 0">Autoscaling tracks <em>connections per task</em>; these counts drive it.</p>
+  </div>
+
+  <div class="card hidden" id="poolCard">
+    <h2>Session-server pool</h2>
+    <table>
+      <thead><tr><th>URL</th><th>Rooms</th><th>Conns</th><th>Last seen</th><th>Health</th></tr></thead>
+      <tbody id="poolBody"></tbody>
+    </table>
+    <p class="muted" id="poolEmpty">No session-servers registered.</p>
+  </div>
+
+  <div class="card hidden" id="tenantsCard">
+    <h2>Tenants &amp; seats</h2>
+    <table>
+      <thead><tr><th>Tenant</th><th>Subject</th><th>Seats</th><th>Storage</th><th>Status</th></tr></thead>
+      <tbody id="tenantsBody"></tbody>
+    </table>
+    <p class="muted" id="tenantsEmpty">No tenants yet.</p>
+    <div class="row" style="margin-top:14px">
+      <input id="tId" placeholder="tenant id" />
+      <input id="tSubject" placeholder="subject / org" />
+      <input id="tSeats" type="number" min="1" value="1" style="width:90px" />
+      <button onclick="upsertTenant()">Comp / update tenant</button>
+    </div>
+    <p class="muted">Manual upsert for testing / comped accounts — real seats come from Stripe webhooks.</p>
+  </div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let token = sessionStorage.getItem("amed-op-token") || "";
+
+  function saveToken() {
+    token = $("tokenInput").value.trim();
+    sessionStorage.setItem("amed-op-token", token);
+    refresh();
+  }
+  async function api(path, opts = {}) {
+    return fetch(path, { ...opts, headers: { "content-type": "application/json", authorization: "Bearer " + token, ...(opts.headers || {}) } });
+  }
+
+  async function refresh() {
+    if (!token) return;
+    let res;
+    try { res = await api("/console/state"); } catch { $("authMsg").textContent = "Cannot reach control-plane."; return; }
+    if (res.status === 401) { $("authMsg").textContent = "Unauthorized — check the token."; $("statusDot").classList.remove("ok"); return; }
+    const s = await res.json();
+    $("authMsg").textContent = ""; $("statusDot").classList.add("ok");
+    show("metricsCard"); show("poolCard"); show("tenantsCard");
+
+    $("stats").innerHTML = stat("Session nodes", s.metrics.nodes) + stat("Active rooms", s.metrics.rooms)
+      + stat("Connections", s.metrics.conns) + stat("Tenants", s.tenants.length);
+
+    $("poolEmpty").style.display = s.pool.length ? "none" : "block";
+    $("poolBody").innerHTML = s.pool.map((n) => `
+      <tr><td><code>${esc(n.url)}</code></td><td>${n.rooms}</td><td>${n.conns}</td>
+      <td class="muted">${ago(n.lastSeen)}</td>
+      <td><span class="tag ${n.healthy ? "good" : "bad"}">${n.healthy ? "healthy" : "stale"}</span></td></tr>`).join("");
+
+    $("tenantsEmpty").style.display = s.tenants.length ? "none" : "block";
+    $("tenantsBody").innerHTML = s.tenants.map((t) => {
+      const active = t.exp === null || t.exp > Date.now();
+      const q = t.quota || { usedBytes: 0, limitBytes: 0, overLimit: false, warn: false };
+      const storageClass = q.overLimit ? "bad" : q.warn ? "warn" : "";
+      return `<tr><td><code>${esc(t.id)}</code></td><td>${esc(t.subject)}</td><td>${t.seats}</td>
+        <td><span class="tag ${storageClass}">${gb(q.usedBytes)} / ${gb(q.limitBytes)}</span></td>
+        <td><span class="tag ${active ? "good" : "bad"}">${active ? "active" : "lapsed"}</span>
+        ${t.exp ? '<span class="muted"> · until ' + new Date(t.exp).toLocaleDateString() + "</span>" : ""}</td></tr>`;
+    }).join("");
+  }
+
+  async function upsertTenant() {
+    const id = $("tId").value.trim(); if (!id) return;
+    await api("/console/tenants", { method: "POST", body: JSON.stringify({ id, subject: $("tSubject").value.trim() || id, seats: Number($("tSeats").value) || 1 }) });
+    $("tId").value = ""; $("tSubject").value = "";
+    refresh();
+  }
+
+  function stat(l, n) { return `<div class="stat"><div class="n">${n}</div><div class="l">${esc(l)}</div></div>`; }
+  function ago(ms) { const s = Math.round((Date.now() - ms) / 1000); return s < 5 ? "just now" : s + "s ago"; }
+  function gb(bytes) { const g = bytes / (1024 ** 3); return (g < 10 ? g.toFixed(1) : Math.round(g)) + " GB"; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  function show(id) { $(id).classList.remove("hidden"); }
+
+  if (token) { $("tokenInput").value = token; refresh(); }
+  setInterval(() => { if (token) refresh(); }, 5000);
+</script>
+</body>
+</html>

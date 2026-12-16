@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@amalgative/protocol": ["packages/protocol/src/index.ts"],
+      "@amalgative/sync-core": ["packages/sync-core/src/index.ts"],
+      "@amalgative/licensing": ["packages/licensing/src/index.ts"],
+      "@amalgative/storage": ["packages/storage/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "apps/*/src/**/*.ts", "apps/*/test/**/*.ts"]
+}

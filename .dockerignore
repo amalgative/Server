@@ -1,0 +1,32 @@
+# ⚠⚠ This file is at the REPO ROOT because every image here builds with the repo
+# root as its context (apps/self-hosted/docker-compose.yml `context: ../..`,
+# infra/docker). Docker reads .dockerignore from the context root only; the copy
+# that used to sit in apps/self-hosted/ was never read, and a developer's local
+# rooms database and settings went into the image. Measured 2026-09-24: a marker
+# apps/self-hosted/data/rooms.db and server.env both reached a build from this
+# context before this file existed, and neither did after.
+.git
+**/node_modules
+dist
+
+# Server data and settings — anybody's rooms, PDFs, Huddle secret and admin token.
+**/data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/huddle.secret
+**/server.env
+**/.env
+**/.env.*
+!.env.example
+
+# Signing keys.
+keys
+**/*.pem
+**/*.key
+.license-store.json
+
+# Terraform state and secrets.
+infra/terraform/.terraform
+infra/terraform/*.tfstate*
+infra/terraform/*.tfvars

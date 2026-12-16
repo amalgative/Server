@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars and fill in. Never commit the real file (gitignored).
+region               = "us-east-1"
+project              = "amalgative-collab"
+control_plane_image  = "<ACCOUNT>.dkr.ecr.us-east-1.amazonaws.com/amalgative-control-plane:latest"
+session_server_image = "<ACCOUNT>.dkr.ecr.us-east-1.amazonaws.com/amalgative-session-server:latest"
+ticket_secret        = "generate-a-long-random-secret"
+
+session_desired_count       = 2
+session_max_count           = 20
+target_connections_per_task = 200

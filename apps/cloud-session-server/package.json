@@ -1,0 +1,24 @@
+{
+  "name": "@amalgative/cloud-session-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Amalgative Cloud session-server — stateless, seat-metered room host.",
+  "scripts": {
+    "start": "node src/server.ts"
+  },
+  "dependencies": {
+    "@amalgative/licensing": "0.1.0",
+    "@amalgative/protocol": "0.1.0",
+    "@amalgative/storage": "0.1.0",
+    "@amalgative/sync-core": "0.1.0",
+    "@amalgative/ws-host": "0.1.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.12"
+  },
+  "optionalDependencies": {},
+  "//": "For the real cloud path also install: pg ioredis @aws-sdk/client-s3",
+  "license": "Apache-2.0"
+}

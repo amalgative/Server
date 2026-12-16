@@ -1,0 +1,19 @@
+{
+  "name": "@amalgative/ws-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WebSocket transport binding sync-core to a server (shared by self-hosted + cloud).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@amalgative/protocol": "0.1.0",
+    "@amalgative/sync-core": "0.1.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.12"
+  },
+  "license": "Apache-2.0"
+}

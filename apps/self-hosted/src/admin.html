@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Amalgative Server — Admin</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b22; --line: #262d38; --fg: #e6edf3;
+    --muted: #8b949e; --accent: #3fb950; --accent2: #58a6ff; --danger: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--fg); }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 24px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); }
+  header .dot.ok { background: var(--accent); }
+  main { max-width: 1000px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+             margin: 0 0 14px; }
+  .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 16px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input, button { font: inherit; }
+  input, select { background: #0d1117; border: 1px solid var(--line); color: var(--fg);
+          border-radius: 6px; padding: 7px 10px; }
+  button { background: var(--accent2); color: #06101f; border: 0; border-radius: 6px;
+           padding: 7px 13px; font-weight: 600; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--accent2); border: 1px solid var(--line); }
+  button.danger { background: transparent; color: var(--danger); border: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .pill { display: inline-block; background: #0d1117; border: 1px solid var(--line);
+          border-radius: 999px; padding: 1px 9px; font-size: 12px; margin: 2px 4px 2px 0; }
+  .muted { color: var(--muted); }
+  code { background: #0d1117; padding: 2px 6px; border-radius: 5px; }
+  .hidden { display: none; }
+  .card h2 .count { text-transform: none; letter-spacing: 0; }
+  .lede { margin: -4px 0 12px; }
+  .tablewrap { overflow-x: auto; }
+  td .sub { display: block; color: var(--muted); font-size: 12px; }
+  td.actions { white-space: nowrap; text-align: right; }
+  td.actions button { padding: 4px 10px; font-size: 13px; margin-left: 6px; }
+  .state { display: inline-block; border-radius: 999px; padding: 0 8px; font-size: 12px; border: 1px solid var(--line); }
+  .state.open { color: var(--accent); } .state.finishing { color: #d29922; }
+  .state.finished { color: var(--accent2); } .state.gone { color: var(--muted); }
+  tr.gone td { color: var(--muted); }
+  .msg { margin: 10px 0 0; min-height: 0; }
+  .msg:empty { display: none; }
+  .msg.ok { color: var(--accent); } .msg.err { color: var(--danger); }
+  .once { border: 1px solid #d29922; background: #1d1a10; border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; }
+  .once .secret { font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: #0d1117;
+                  padding: 6px 10px; border-radius: 6px; word-break: break-all; user-select: all; }
+  .once p { margin: 8px 0 0; }
+  .status-line { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #0d1117;
+                 border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; word-break: break-word; }
+  label.toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; cursor: pointer; }
+  label.toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+  label.toggle .track { width: 30px; height: 17px; border-radius: 999px; background: var(--line); position: relative; transition: background .15s; }
+  label.toggle .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--fg); transition: transform .15s; }
+  label.toggle input:checked + .track { background: var(--accent2); }
+  label.toggle input:checked + .track::after { transform: translateX(13px); }
+  label.toggle input:focus-visible + .track { outline: 2px solid var(--accent2); outline-offset: 2px; }
+  .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  dialog { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 10px;
+           padding: 20px 22px; max-width: 560px; width: calc(100% - 32px); }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h3 { margin: 0 0 10px; font-size: 16px; }
+  dialog ul { margin: 8px 0; padding-left: 20px; }
+  dialog .row { justify-content: flex-end; margin-top: 16px; }
+  button.danger.solid { background: var(--danger); color: #1a0606; border: 0; }
+  button:disabled { opacity: .55; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="statusDot"></span>
+  <h1>Amalgative Self-Hosted Server</h1>
+  <span class="muted" id="versionTag"></span>
+  <span style="flex:1"></span>
+  <button class="ghost" onclick="refresh()">Refresh</button>
+</header>
+<main>
+  <div class="card" id="authCard">
+    <h2>Admin token</h2>
+    <p class="muted">Set <code>AMED_ADMIN_TOKEN</code> on the server, then paste it here.</p>
+    <div class="row">
+      <input id="tokenInput" type="password" placeholder="admin token" style="flex:1;min-width:220px" />
+      <button onclick="saveToken()">Connect</button>
+    </div>
+    <p id="authMsg" class="muted"></p>
+  </div>
+
+  <div class="card hidden" id="licenseCard">
+    <h2>License</h2>
+    <dl class="kv" id="licenseKv"></dl>
+  </div>
+
+  <div class="card hidden" id="hostsCard">
+    <h2>Who may start Huddles and Plan Rooms</h2>
+    <p class="lede">A <b>host code</b> lets whoever holds it start Huddles and Plan Rooms on this server. That stores their PDFs on this
+      server&rsquo;s disk and can make it send email. It does not let anyone into an existing Huddle or Plan Room &mdash; that takes the
+      join code its host shares.</p>
+    <p id="sharedHostCode" class="muted"></p>
+    <div class="once hidden" id="hostOnce" role="status"></div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Person (name as they type it in Redline)</th><th>Code issued</th><th>By</th><th></th></tr></thead>
+      <tbody id="hostsBody"></tbody>
+    </table></div>
+    <p class="muted" id="hostsEmpty"></p>
+    <div class="row" style="margin-top:14px">
+      <input id="hostIdentity" placeholder="name or email, e.g. ann@firm.example" style="flex:1;min-width:240px" autocomplete="off" />
+      <button id="issueHostBtn" data-act="issue-host">Issue personal host code</button>
+    </div>
+    <p class="msg" id="hostsMsg" role="status"></p>
+  </div>
+
+  <div class="card hidden" id="huddlesCard">
+    <div class="card-head">
+      <h2>Huddles <span class="count" id="huddleCount"></span></h2>
+      <label class="toggle"><input type="checkbox" id="showDeletedHuddles" data-act="rerender" /><span class="track"></span>Show deleted</label>
+    </div>
+    <p class="lede muted">Each host chooses how long a finished Huddle is kept. The server deletes expired Huddles hourly.</p>
+    <div class="once hidden" id="huddleOnce" role="status"></div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Huddle</th><th>Host</th><th>State</th><th>Round</th><th>Delete date</th><th></th></tr></thead>
+      <tbody id="huddlesBody"></tbody>
+    </table></div>
+    <p class="muted" id="huddlesEmpty"></p>
+    <p class="msg" id="huddlesMsg" role="status"></p>
+  </div>
+
+  <div class="card hidden" id="planroomsCard">
+    <div class="card-head">
+      <h2>Plan Rooms <span class="count" id="planroomCount"></span></h2>
+      <label class="toggle"><input type="checkbox" id="showDeletedPlanrooms" data-act="rerender" /><span class="track"></span>Show deleted</label>
+    </div>
+    <p class="lede muted" id="planroomsStored"></p>
+    <div class="once hidden" id="planroomOnce" role="status"></div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Plan Room</th><th>Host</th><th>State</th><th>Created</th><th></th></tr></thead>
+      <tbody id="planroomsBody"></tbody>
+    </table></div>
+    <p class="muted" id="planroomsEmpty"></p>
+    <p class="msg" id="planroomsMsg" role="status"></p>
+  </div>
+
+  <div class="card hidden" id="mailCard">
+    <h2>Email</h2>
+    <p class="lede muted">What the server reports about its mail settings (the password is never shown):</p>
+    <div class="status-line" id="mailStatus"></div>
+    <p class="muted" id="mailOff"></p>
+    <div class="row" style="margin-top:14px">
+      <input id="mailTo" type="email" placeholder="you@firm.example" style="flex:1;min-width:240px" autocomplete="off" />
+      <button id="mailTestBtn" data-act="mail-test">Send test email</button>
+    </div>
+    <p class="muted">Sends one fixed message to one address. It cannot carry any other text.</p>
+    <p class="msg" id="mailMsg" role="status"></p>
+  </div>
+
+  <div class="card hidden" id="codeCard">
+    <h2>Create a room join code</h2>
+    <div class="row">
+      <input id="roomInput" placeholder="doc:project1/d1  or  project:project1" style="flex:1;min-width:260px" />
+      <button onclick="makeCode()">Generate code</button>
+    </div>
+    <p id="codeMsg" class="muted"></p>
+  </div>
+
+  <div class="card hidden" id="membersCard">
+    <h2>Members &amp; roles <span id="allowlistBadge" class="pill" style="text-transform:none"></span></h2>
+    <table>
+      <thead><tr><th>Identity</th><th>Role</th><th></th></tr></thead>
+      <tbody id="membersBody"></tbody>
+    </table>
+    <p class="muted" id="membersEmpty"></p>
+    <div class="row" style="margin-top:14px">
+      <input id="mId" placeholder="email / identity" style="flex:1;min-width:200px" />
+      <select id="mRole">
+        <option value="owner">owner</option>
+        <option value="editor" selected>editor</option>
+        <option value="commenter">commenter</option>
+        <option value="viewer">viewer</option>
+      </select>
+      <button onclick="addMember()">Add / update</button>
+    </div>
+    <p class="muted">Set <code>AMED_ALLOWLIST_ONLY=1</code> to require membership; otherwise anyone with a join code joins as <b>editor</b>. Viewer/commenter are read-only.</p>
+  </div>
+
+  <div class="card hidden" id="roomsCard">
+    <h2>Live rooms (<span id="roomCount">0</span>)</h2>
+    <table>
+      <thead><tr><th>Room</th><th>Members</th><th></th></tr></thead>
+      <tbody id="roomsBody"></tbody>
+    </table>
+    <p class="muted" id="roomsEmpty">No active rooms.</p>
+  </div>
+</main>
+<dialog id="confirmDlg" aria-labelledby="confirmTitle">
+  <h3 id="confirmTitle"></h3>
+  <div id="confirmBody"></div>
+  <div class="row">
+    <button class="ghost" id="confirmCancel" autofocus>Cancel</button>
+    <button id="confirmOk"></button>
+  </div>
+</dialog>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let token = sessionStorage.getItem("amed-admin-token") || "";
+
+  function saveToken() {
+    token = $("tokenInput").value.trim();
+    sessionStorage.setItem("amed-admin-token", token);
+    refresh();
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { "content-type": "application/json", authorization: "Bearer " + token, ...(opts.headers || {}) },
+    });
+    return res;
+  }
+
+  async function refresh() {
+    if (!token) return;
+    let res;
+    try { res = await api("/admin/state"); }
+    catch (e) { $("authMsg").textContent = "Cannot reach server."; return; }
+    if (res.status === 401) {
+      $("authMsg").textContent = "Unauthorized — check the token.";
+      $("statusDot").classList.remove("ok");
+      return;
+    }
+    const s = await res.json();
+    $("authMsg").textContent = "";
+    $("statusDot").classList.add("ok");
+    $("versionTag").textContent = s.name + " " + s.version;
+    show("licenseCard"); show("codeCard"); show("membersCard"); show("roomsCard");
+    show("hostsCard"); show("huddlesCard"); show("planroomsCard"); show("mailCard");
+    /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadMail();
+
+    const L = s.license;
+    $("licenseKv").innerHTML = kv({
+      License: L.spdx || "Apache-2.0 (Open Source)", Holder: L.holder || "Self-hosted", "Registered to": L.subject,
+      Seats: L.seats ?? "Unlimited", Expires: "Never (open source)",
+    });
+
+    // Members
+    $("allowlistBadge").textContent = s.allowlistOnly ? "invite-only" : "open (code)";
+    $("membersEmpty").style.display = s.members.length ? "none" : "block";
+    $("membersEmpty").textContent = s.members.length ? "" : "No members added yet.";
+    $("membersBody").innerHTML = s.members.map((m) => `
+      <tr><td><code>${esc(m.id)}</code></td><td>${esc(m.role)}</td>
+      <td><button class="danger" onclick="removeMember('${esc(m.id)}')">Remove</button></td></tr>`).join("");
+
+    $("roomCount").textContent = s.rooms.length;
+    $("roomsEmpty").style.display = s.rooms.length ? "none" : "block";
+    $("roomsBody").innerHTML = s.rooms.map((r) => `
+      <tr>
+        <td><code>${esc(r.id)}</code></td>
+        <td>${r.roster.map((m) => `<span class="pill">${esc(m.presence.name)}
+             <a href="#" class="muted" title="kick" onclick="kick('${esc(r.id)}','${esc(m.clientId)}');return false"> ✕</a></span>`).join("") || '<span class="muted">—</span>'}</td>
+        <td class="muted">${r.members}</td>
+      </tr>`).join("");
+  }
+
+  async function makeCode() {
+    const room = $("roomInput").value.trim();
+    if (!room) return;
+    const res = await api("/admin/rooms", { method: "POST", body: JSON.stringify({ room }) });
+    if (!res.ok) { $("codeMsg").textContent = "Failed (" + res.status + ")"; return; }
+    const { code } = await res.json();
+    $("codeMsg").innerHTML = `Join code for <code>${esc(room)}</code>: <code>${esc(code)}</code> — share it with collaborators.`;
+    refresh();
+  }
+
+  async function kick(room, clientId) {
+    await api("/admin/kick", { method: "POST", body: JSON.stringify({ room, clientId }) });
+    refresh();
+  }
+
+  async function addMember() {
+    const id = $("mId").value.trim(); if (!id) return;
+    await api("/admin/members", { method: "POST", body: JSON.stringify({ id, role: $("mRole").value }) });
+    $("mId").value = "";
+    refresh();
+  }
+  async function removeMember(id) {
+    await api("/admin/members/remove", { method: "POST", body: JSON.stringify({ id }) });
+    refresh();
+  }
+
+  /* ── Huddles, Plan Rooms, hosts, email ─────────────────────────────────── */
+
+  /** A call whose answer the page reports: parses the body, never throws. */
+  const call = (path, opts) => send(api(path, opts));
+  async function send(pending) {
+    try {
+      const res = await pending;
+      let body = null;
+      try { body = await res.json(); } catch { /* not JSON */ }
+      return { ok: res.ok, status: res.status, body };
+    } catch {
+      return { ok: false, status: 0, body: null };
+    }
+  }
+
+  /** The server's own reason, in its own words — never a generic "failed". */
+  function refusal(r, what) {
+    if (r.status === 0) return `Could not reach the server, so it is not known whether ${what} happened. Refresh to check.`;
+    if (r.status === 401) return "The server refused the admin token (HTTP 401). Check it in the Admin token box above.";
+    const b = r.body || {};
+    const said = [b.error, b.reason].filter((x, i, a) => typeof x === "string" && x && a.indexOf(x) === i).join(" — ");
+    return `Not done. The server said: ${said || "no reason given"} (HTTP ${r.status}).`;
+  }
+
+  function say(id, text, kind) {
+    const el = $(id);
+    el.textContent = text || "";
+    el.className = "msg" + (kind ? " " + kind : "");
+  }
+
+  const lists = { huddles: [], planrooms: [], hosts: [] };
+  const rendered = {};
+
+  /** Re-render only when the data changed — the 5 s poll must not flicker rows under the pointer. */
+  function renderIf(key, data, fn) {
+    const sig = JSON.stringify(data);
+    if (rendered[key] === sig) return;
+    rendered[key] = sig;
+    fn();
+  }
+
+  function when(ms, style) {
+    if (ms === undefined || ms === null) return "—";
+    const d = new Date(ms);
+    const text = style === "date"
+      ? d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })
+      : d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    return `<time datetime="${d.toISOString()}">${esc(text)}</time>`;
+  }
+
+  async function loadHosts() {
+    const r = await call("/admin/huddle-hosts");
+    if (!r.ok) return say("hostsMsg", refusal(r, "loading the host list"), "err");
+    lists.hosts = r.body.hosts;
+    renderIf("hosts", r.body, () => {
+      $("sharedHostCode").innerHTML = r.body.sharedHostCode
+        ? "<b>Shared host code: set</b> (<code>AMED_HOST_CODE</code>). Anyone who has it can start Huddles and Plan Rooms. It is changed only in the server&rsquo;s settings, and this page never shows it."
+        : "<b>Shared host code: not set.</b> Only you (with the admin token) and the people below, each with their own code, can start Huddles and Plan Rooms.";
+      const hosts = r.body.hosts;
+      $("hostsEmpty").textContent = hosts.length ? "" : "No personal host codes issued.";
+      $("hostsBody").innerHTML = hosts.map((h) => `
+        <tr><td><code>${esc(h.identity)}</code></td><td>${when(h.addedAt, "date")}</td><td class="muted">${esc(h.addedBy)}</td>
+        <td class="actions"><button class="danger" data-act="remove-host" data-id="${esc(h.identity)}">Remove</button></td></tr>`).join("");
+    });
+  }
+
+  async function issueHost(btn) {
+    const identity = $("hostIdentity").value.trim();
+    if (!identity) return say("hostsMsg", "Type the person's name or email first, exactly as they will type it in Redline.", "err");
+    const had = lists.hosts.some((h) => h.identity === identity.toLowerCase());
+    btn.disabled = true;
+    const r = await call("/admin/huddle-hosts", { method: "POST", body: JSON.stringify({ identity }) });
+    btn.disabled = false;
+    if (!r.ok) return say("hostsMsg", refusal(r, "issuing the code"), "err");
+    $("hostIdentity").value = "";
+    say("hostsMsg", "");
+    showOnce("hostOnce", `Personal host code for <code>${esc(r.body.identity)}</code>`, r.body.code, `
+      <p><b>Shown once.</b> The server keeps only a hash of it; once you close this box or leave the page it cannot be shown again.
+      If it is lost, issue a new one.</p>
+      <p>It works only together with the name <code>${esc(r.body.identity)}</code> typed in Redline&rsquo;s <b>Your name</b> field
+      (capitals do not matter). With it, that person can start Huddles and Plan Rooms on this server.</p>
+      ${had ? "<p><b>This replaced their previous code, which no longer works.</b></p>" : ""}`);
+    rendered.hosts = null;
+    loadHosts();
+  }
+
+  async function removeHost(btn, identity) {
+    const yes = await confirmStep({
+      title: `Remove ${identity} as a host?`,
+      body: `<p>Their personal host code stops working at once: they can no longer start a Huddle or Plan Room with it.</p>
+             <p>Huddles and Plan Rooms they already host are not affected &mdash; hosting those uses each one&rsquo;s own host key.
+             You can issue them a new code later.</p>`,
+      ok: "Remove host", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/huddle-hosts/remove", { method: "POST", body: JSON.stringify({ identity }) });
+    btn.disabled = false;
+    if (!r.ok) return say("hostsMsg", refusal(r, "the removal"), "err");
+    say("hostsMsg", `Removed ${identity}. Their personal host code no longer works.`, "ok");
+    loadHosts();
+  }
+
+  const HUDDLE_STATE = { open: "Open", finishing: "Finishing", finished: "Finished", purged: "Deleted" };
+
+  function huddleDeleteDate(h) {
+    if (h.state === "purged") return `Deleted ${when(h.purgeAt)}`;
+    if (h.state === "finished") return h.purgeAt !== undefined ? when(h.purgeAt) : "Kept until deleted";
+    if (h.retentionDays === null || h.retentionDays === undefined) return "Kept until deleted";
+    return `<span class="muted">${h.retentionDays} day${h.retentionDays === 1 ? "" : "s"} after it finishes</span>`;
+  }
+
+  async function loadHuddles() {
+    const r = await call("/admin/huddles");
+    if (!r.ok) return say("huddlesMsg", refusal(r, "loading the Huddles"), "err");
+    lists.huddles = r.body.huddles;
+    renderHuddles();
+  }
+
+  function renderHuddles() {
+    const all = lists.huddles;
+    const showGone = $("showDeletedHuddles").checked;
+    renderIf("huddles", [all, showGone], () => {
+      const live = all.filter((h) => h.state !== "purged");
+      const shown = (showGone ? all : live).slice().sort((a, b) => b.createdAt - a.createdAt);
+      const gone = all.length - live.length;
+      $("huddleCount").textContent = `(${live.length}${gone ? `, ${gone} deleted` : ""})`;
+      $("huddlesEmpty").textContent = shown.length ? "" : (all.length ? "No Huddles except deleted ones." : "No Huddles on this server.");
+      $("huddlesBody").innerHTML = shown.map((h) => {
+        const isGone = h.state === "purged";
+        return `<tr class="${isGone ? "gone" : ""}" data-huddle="${esc(h.huddleId)}">
+          <td>${esc(h.title)}<span class="sub"><code>${esc(h.huddleId)}</code> · ${h.mode === "open" ? "anyone with the code" : "invited people only"}</span></td>
+          <td>${esc(h.host)}</td>
+          <td><span class="state ${isGone ? "gone" : esc(h.state)}">${esc(HUDDLE_STATE[h.state] || h.state)}</span></td>
+          <td>${esc(h.round)}</td>
+          <td>${huddleDeleteDate(h)}</td>
+          <td class="actions">${isGone ? "" : `
+            <button class="ghost" data-act="rekey-huddle" data-id="${esc(h.huddleId)}">New host key</button>
+            <button class="danger" data-act="delete-huddle" data-id="${esc(h.huddleId)}">Delete</button>`}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function loadPlanrooms() {
+    const r = await call("/admin/planrooms");
+    if (!r.ok) return say("planroomsMsg", refusal(r, "loading the Plan Rooms"), "err");
+    lists.planrooms = r.body.planrooms;
+    if (r.body.storedAt && r.body.storedAt.folder) {
+      $("planroomsStored").innerHTML = `Plan Room files are stored on this server, in <code>${esc(r.body.storedAt.folder)}</code>.`;
+    }
+    renderPlanrooms();
+  }
+
+  function renderPlanrooms() {
+    const all = lists.planrooms;
+    const showGone = $("showDeletedPlanrooms").checked;
+    renderIf("planrooms", [all, showGone], () => {
+      const live = all.filter((p) => p.state !== "deleted");
+      const shown = (showGone ? all : live).slice().sort((a, b) => b.createdAt - a.createdAt);
+      const gone = all.length - live.length;
+      $("planroomCount").textContent = `(${live.length}${gone ? `, ${gone} deleted` : ""})`;
+      $("planroomsEmpty").textContent = shown.length ? "" : (all.length ? "No Plan Rooms except deleted ones." : "No Plan Rooms on this server.");
+      $("planroomsBody").innerHTML = shown.map((p) => {
+        const isGone = p.state === "deleted";
+        return `<tr class="${isGone ? "gone" : ""}" data-planroom="${esc(p.planroomId)}">
+          <td>${esc(p.title)}<span class="sub"><code>${esc(p.planroomId)}</code> · ${p.mode === "open" ? "anyone with the code" : "invited people only"}</span></td>
+          <td>${esc(p.host)}</td>
+          <td><span class="state ${isGone ? "gone" : "open"}">${isGone ? `Deleted ${when(p.deletedAt)}` : "Open"}</span></td>
+          <td>${when(p.createdAt, "date")}</td>
+          <td class="actions">${isGone ? "" : `
+            <button class="ghost" data-act="rekey-planroom" data-id="${esc(p.planroomId)}">New host key</button>
+            <button class="danger" data-act="delete-planroom" data-id="${esc(p.planroomId)}">Delete</button>`}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  /* The two kinds differ in words, not in steps. */
+  const KINDS = {
+    huddle: {
+      noun: "Huddle", list: () => lists.huddles, idOf: (x) => x.huddleId, once: "huddleOnce", msg: "huddlesMsg",
+      rekeyCall: (id) => api(`/admin/huddles/${encodeURIComponent(id)}/rekey`, { method: "POST" }),
+      deleteCall: (id) => api(`/admin/huddles/${encodeURIComponent(id)}/delete`, { method: "POST" }),
+      reload: () => loadHuddles(),
+      deletes: `<ul>
+          <li>its drawings and every markup on them,</li>
+          <li>the finished archive of every round, and</li>
+          <li>every download link that was sent out.</li>
+        </ul>
+        <p>Anyone connected now is disconnected. The server keeps only a small record (title, host and when it was deleted), so a late
+        visitor is told the Huddle was deleted rather than that it never existed. A drawing that another Huddle or a Plan Room also
+        holds stays there.</p>`,
+    },
+    planroom: {
+      noun: "Plan Room", list: () => lists.planrooms, idOf: (x) => x.planroomId, once: "planroomOnce", msg: "planroomsMsg",
+      rekeyCall: (id) => api(`/admin/planrooms/${encodeURIComponent(id)}/rekey`, { method: "POST" }),
+      deleteCall: (id) => api(`/admin/planrooms/${encodeURIComponent(id)}/delete`, { method: "POST" }),
+      reload: () => loadPlanrooms(),
+      deletes: `<ul>
+          <li>every file, with all its versions, and its folders,</li>
+          <li>its markup sets, and</li>
+          <li>its share links and invitations.</li>
+        </ul>
+        <p>Anyone connected now is disconnected. The server keeps only a small record (title, host and when it was deleted), so
+        someone with the code is told it was deleted. A drawing that a Huddle also holds stays there.</p>`,
+    },
+  };
+
+  async function rekey(kind, btn, id) {
+    const K = KINDS[kind];
+    const item = K.list().find((x) => K.idOf(x) === id);
+    const title = item ? item.title : id;
+    const yes = await confirmStep({
+      title: `Issue a new host key for “${title}”?`,
+      body: `<p>Do this when the host has lost their key. <b>The current host key stops working now</b>: whoever holds it is not the
+             host the next time they join. If their Redline is in it now, it can still act as host for up to ten minutes, until the
+             ticket it already holds runs out.</p>
+             <p>The new key is shown <b>once</b>, here. Give it to the host over a channel you trust; they enter it in Redline&rsquo;s
+             <b>Join</b> dialog under <b>I am the host &mdash; I have the host key</b>.</p>`,
+      ok: "Issue new host key",
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await send(K.rekeyCall(id));
+    btn.disabled = false;
+    if (!r.ok) { say(K.msg, refusal(r, "the new key"), "err"); K.reload(); return; }
+    say(K.msg, "");
+    showOnce(K.once, `New host key for “${esc(title)}” <code>${esc(id)}</code>`, r.body.hostKey, `
+      <p><b>Shown once.</b> The server keeps only a hash of it, and this page does not keep it: once you close this box or leave the
+      page it cannot be shown again. If it is lost, issue another.</p>
+      <p>The old host key no longer makes anyone the host.</p>`);
+  }
+
+  async function remove(kind, btn, id) {
+    const K = KINDS[kind];
+    const item = K.list().find((x) => K.idOf(x) === id);
+    const title = item ? item.title : id;
+    const yes = await confirmStep({
+      title: `Delete “${title}” for everyone?`,
+      body: `<p>This deletes the ${K.noun} for its host and everyone in it, and <b>it cannot be undone</b>. It removes:</p>${K.deletes}`,
+      ok: `Delete ${K.noun} for everyone`, danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await send(K.deleteCall(id));
+    btn.disabled = false;
+    if (!r.ok) { say(K.msg, refusal(r, "the delete"), "err"); K.reload(); return; }
+    say(K.msg, `Deleted “${title}”. It is gone for everyone; its record stays in the list under Show deleted.`, "ok");
+    K.reload();
+  }
+
+  async function loadMail() {
+    const r = await call("/admin/mail");
+    if (!r.ok) return say("mailMsg", refusal(r, "reading the mail settings"), "err");
+    renderIf("mail", r.body, () => {
+      $("mailStatus").textContent = r.body.status;
+      $("mailOff").innerHTML = r.body.enabled ? "" :
+        "Email is off, so the server sends nothing: every invitation and notice appears as text in the host&rsquo;s Redline for them to send themselves. Set <code>AMED_SMTP_URL</code>, <code>AMED_MAIL_FROM</code> and <code>AMED_PUBLIC_URL</code> and restart the server to turn it on.";
+    });
+  }
+
+  async function mailTest(btn) {
+    const to = $("mailTo").value.trim();
+    if (!to) return say("mailMsg", "Type the address to send the test to.", "err");
+    btn.disabled = true;
+    say("mailMsg", `Sending to ${to}…`);
+    const r = await call("/admin/mail/test", { method: "POST", body: JSON.stringify({ to }) });
+    btn.disabled = false;
+    if (!r.ok) return say("mailMsg", refusal(r, "the test email"), "err");
+    say("mailMsg", `Sent: the mail relay accepted a test email to ${r.body.to}, subject “${r.body.subject}”. Accepted is not the same as delivered — check that inbox, and its spam folder.`, "ok");
+  }
+
+  /* ── the shown-once box and the confirm step ───────────────────────────── */
+
+  function showOnce(id, label, secret, note) {
+    const box = $(id);
+    box.innerHTML = `<div>${label}:</div>
+      <div class="row" style="margin-top:6px"><span class="secret" data-secret>${esc(secret)}</span>
+        <button class="ghost" data-act="copy-once">Copy</button>
+        <button class="ghost" data-act="close-once">Done — I have saved it</button></div>${note}`;
+    box.classList.remove("hidden");
+    box.scrollIntoView({ block: "nearest" });
+  }
+
+  function closeOnce(box) {
+    /* ⚠ Emptied, not just hidden: the secret leaves the page with the box. */
+    box.innerHTML = "";
+    box.classList.add("hidden");
+  }
+
+  async function copyOnce(box, btn) {
+    const text = box.querySelector("[data-secret]").textContent;
+    try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
+    catch { getSelection().selectAllChildren(box.querySelector("[data-secret]")); btn.textContent = "Selected — press Ctrl/⌘ C"; }
+  }
+
+  function confirmStep({ title, body, ok, danger }) {
+    const dlg = $("confirmDlg");
+    $("confirmTitle").textContent = title;
+    $("confirmBody").innerHTML = body;
+    const okBtn = $("confirmOk");
+    okBtn.textContent = ok;
+    okBtn.className = danger ? "danger solid" : "";
+    return new Promise((resolve) => {
+      const done = (v) => { dlg.close(); okBtn.onclick = null; $("confirmCancel").onclick = null; dlg.oncancel = null; resolve(v); };
+      okBtn.onclick = () => done(true);
+      $("confirmCancel").onclick = () => done(false);
+      dlg.oncancel = (e) => { e.preventDefault(); done(false); };
+      dlg.showModal();
+      $("confirmCancel").focus();
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn) return;
+    const id = btn.dataset.id;
+    switch (btn.dataset.act) {
+      case "issue-host": return void issueHost(btn);
+      case "remove-host": return void removeHost(btn, id);
+      case "rekey-huddle": return void rekey("huddle", btn, id);
+      case "delete-huddle": return void remove("huddle", btn, id);
+      case "rekey-planroom": return void rekey("planroom", btn, id);
+      case "delete-planroom": return void remove("planroom", btn, id);
+      case "mail-test": return void mailTest(btn);
+      case "copy-once": return void copyOnce(btn.closest(".once"), btn);
+      case "close-once": return void closeOnce(btn.closest(".once"));
+    }
+  });
+  document.addEventListener("change", (e) => {
+    if (e.target.dataset && e.target.dataset.act === "rerender") { renderHuddles(); renderPlanrooms(); }
+  });
+  $("hostIdentity").addEventListener("keydown", (e) => { if (e.key === "Enter") issueHost($("issueHostBtn")); });
+  $("mailTo").addEventListener("keydown", (e) => { if (e.key === "Enter") mailTest($("mailTestBtn")); });
+
+  function kv(obj) {
+    return Object.entries(obj).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join("");
+  }
+  function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  function show(id) { $(id).classList.remove("hidden"); }
+
+  if (token) { $("tokenInput").value = token; refresh(); }
+  setInterval(() => { if (token) refresh(); }, 5000);
+</script>
+</body>
+</html>
