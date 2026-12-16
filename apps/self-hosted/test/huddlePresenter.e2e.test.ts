@@ -134,10 +134,29 @@ test("⚠⚠ presenter mode: chosen by Manage, positioned by the presenter only,
     /* ⚠⚠ Only the presenter posts where they are. */
     assert.equal((await post(`${h.base}/presenter/at`, { docId: "a-101", page: 3 }, h.host)).status, 403, "⚠⚠ the HOST moved the presenter's position — nobody but the presenter may");
     assert.equal((await post(`${h.base}/presenter/at`, { docId: "nope", page: 0 }, bo)).status, 404);
+    assert.equal((await post(`${h.base}/presenter/at`, { docId: "a-101", page: 3, viewport: { zoom: 0 } }, bo)).status, 400);
+    assert.equal((await post(`${h.base}/presenter/at`, { docId: "a-101", page: 3, viewport: { zoom: 100 } }, bo)).status, 400);
     const f2from = C.frames.length;
     assert.equal((await post(`${h.base}/presenter/at`, { docId: "a-101", page: 3 }, bo)).status, 200);
-    const f2 = await C.waitFor((m) => (m as unknown as { presenter?: { page?: number } }).presenter?.page === 3, f2from) as unknown as { presenter: { docId: string } };
+    const f2 = await C.waitFor((m) => (m as unknown as { presenter?: { page?: number } }).presenter?.page === 3, f2from) as unknown as { presenter: { docId: string; viewport?: unknown } };
     assert.equal(f2.presenter.docId, "a-101");
+    assert.equal(f2.presenter.viewport, undefined);
+
+    /* Viewport zoom & pan broadcast in huddleState; changing page without viewport clears prior viewport. */
+    const fvpFrom = C.frames.length;
+    const vpRes = await post(`${h.base}/presenter/at`, { docId: "a-101", page: 3, viewport: { zoom: 2.5, x: 120, y: 340, fit: "custom" } }, bo);
+    assert.equal(vpRes.status, 200);
+    assert.deepEqual(vpRes.body.viewport, { zoom: 2.5, x: 120, y: 340, fit: "custom" });
+    const fvp = await C.waitFor(
+      (m) => (m as unknown as { presenter?: { viewport?: { zoom?: number } } }).presenter?.viewport?.zoom === 2.5,
+      fvpFrom,
+    ) as unknown as { presenter: { viewport?: { zoom?: number; x?: number; y?: number; fit?: string } } };
+    assert.deepEqual(fvp.presenter.viewport, { zoom: 2.5, x: 120, y: 340, fit: "custom" });
+
+    const fclearFrom = C.frames.length;
+    assert.equal((await post(`${h.base}/presenter/at`, { docId: "a-101", page: 4 }, bo)).status, 200);
+    const fclear = await C.waitFor((m) => (m as unknown as { presenter?: { page?: number } }).presenter?.page === 4, fclearFrom) as unknown as { presenter: { viewport?: unknown } };
+    assert.equal(fclear.presenter.viewport, undefined, "changing page without viewport clears prior page viewport");
 
     /* Following is counted — the presenter sees it; the presenter cannot follow themselves. */
     assert.equal((await post(`${h.base}/follow`, { following: true }, bo)).status, 400);

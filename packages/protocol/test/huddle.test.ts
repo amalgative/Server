@@ -161,3 +161,49 @@ test("⚠ every Huddle error code is IN the envelope — a code the server sends
   assert.ok(envelope.size >= 7, `the envelope's error codes did not load (${envelope.size}) — this check would pass over nothing`);
   for (const c of HUDDLE_ERROR_CODES) assert.equal(envelope.has(c), true, `${c} is not in messages.ts's ERROR_CODES`);
 });
+
+test("PresenterAtRequestSchema and HuddleStateFrameSchema accept optional viewport and reject invalid zoom", async () => {
+  const { PresenterAtRequestSchema, HuddleStateFrameSchema } = await import("../src/huddle.ts");
+  assert.equal(PresenterAtRequestSchema.safeParse({ docId: "a-101", page: 2 }).success, true);
+  assert.equal(
+    PresenterAtRequestSchema.safeParse({
+      docId: "a-101",
+      page: 2,
+      viewport: { zoom: 2.5, x: 120, y: 340, fit: "custom" },
+    }).success,
+    true,
+  );
+  assert.equal(
+    PresenterAtRequestSchema.safeParse({ docId: "a-101", page: 2, viewport: { zoom: 0 } }).success,
+    false,
+  );
+  assert.equal(
+    PresenterAtRequestSchema.safeParse({ docId: "a-101", page: 2, viewport: { zoom: 100 } }).success,
+    false,
+  );
+  assert.equal(
+    PresenterAtRequestSchema.safeParse({ docId: "a-101", page: 2, viewport: { zoom: Number.NaN } }).success,
+    false,
+  );
+  assert.equal(
+    HuddleStateFrameSchema.safeParse({
+      t: "huddleState",
+      huddleId: "h-aaaaaaaaaaaaaaaa",
+      title: "T",
+      state: "open",
+      round: 1,
+      role: "host",
+      mode: "open",
+      documents: [],
+      attendees: [],
+      presenter: {
+        name: "ann@x.example",
+        docId: "a-101",
+        page: 2,
+        viewport: { zoom: 2.5, x: 120, y: 340, fit: "custom" },
+        followers: 1,
+      },
+    }).success,
+    true,
+  );
+});

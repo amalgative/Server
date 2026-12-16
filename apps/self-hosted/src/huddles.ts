@@ -48,6 +48,7 @@ import {
   HuddleModeRequestSchema,
   SetPresenterRequestSchema,
   PresenterAtRequestSchema,
+  type PresenterViewport,
   FollowRequestSchema,
   MintHuddleLinksRequestSchema,
   ReopenHuddleRequestSchema,
@@ -581,7 +582,10 @@ export function createHuddleService(deps: HuddleServiceDeps) {
    * on purpose: a presentation is a live fact of the meeting, and a restart ending it is
    * honest; persisting "Ann is presenting" past her leaving would not be.
    */
-  const presenting = new Map<string, { name: string; docId?: string; page?: number; followers: Set<string> }>();
+  const presenting = new Map<
+    string,
+    { name: string; docId?: string; page?: number; viewport?: PresenterViewport; followers: Set<string> }
+  >();
 
   /**
    * §63.5 — the counts, computed ONCE per push and shared by every recipient's frame (each
@@ -668,7 +672,17 @@ export function createHuddleService(deps: HuddleServiceDeps) {
       /* §63.5 — who hosts it, whether or not they are connected (attendees are the connected). */
       ...(h.host ? { host: h.host } : {}),
       ...(h.purgeAt ? { purgeAt: h.purgeAt } : {}),
-      ...(p ? { presenter: { name: p.name, ...(p.docId !== undefined ? { docId: p.docId } : {}), ...(p.page !== undefined ? { page: p.page } : {}), followers: p.followers.size } } : {}),
+      ...(p
+        ? {
+            presenter: {
+              name: p.name,
+              ...(p.docId !== undefined ? { docId: p.docId } : {}),
+              ...(p.page !== undefined ? { page: p.page } : {}),
+              ...(p.viewport !== undefined ? { viewport: p.viewport } : {}),
+              followers: p.followers.size,
+            },
+          }
+        : {}),
     };
   }
 
@@ -1398,11 +1412,17 @@ export function createHuddleService(deps: HuddleServiceDeps) {
     if (!req.success) return { status: 400, body: { reason: "a position is a document id and a page" } };
     const doc = (await deps.store.listHuddleDocuments(a.huddleId)).find((d) => d.docId === req.data.docId && d.status !== "removed");
     if (!doc) return { status: 404, body: { reason: "no such document" } };
-    if (p.docId === req.data.docId && p.page === req.data.page) return { status: 200, body: { docId: p.docId, page: p.page } };
+    const pageChanged = p.docId !== req.data.docId || p.page !== req.data.page;
+    const nextViewport = req.data.viewport !== undefined ? req.data.viewport : pageChanged ? undefined : p.viewport;
+    if (!pageChanged && sameViewport(p.viewport, nextViewport)) {
+      return { status: 200, body: { docId: p.docId, page: p.page, ...(p.viewport ? { viewport: p.viewport } : {}) } };
+    }
     p.docId = req.data.docId;
     p.page = req.data.page;
+    if (nextViewport !== undefined) p.viewport = nextViewport;
+    else delete p.viewport;
     await notify(a.huddleId);
-    return { status: 200, body: { docId: p.docId, page: p.page } };
+    return { status: 200, body: { docId: p.docId, page: p.page, ...(p.viewport ? { viewport: p.viewport } : {}) } };
   }
 
   /** Follow the presenter, or stop — each person's own switch. The server only COUNTS it. */
@@ -1645,6 +1665,10 @@ export function createHuddleService(deps: HuddleServiceDeps) {
     listChat, postChat,
     setVerification, warnPurges, adminList, adminRekey, adminRemove,
   };
+}
+
+function sameViewport(a?: PresenterViewport, b?: PresenterViewport): boolean {
+  return a?.zoom === b?.zoom && a?.x === b?.x && a?.y === b?.y && a?.fit === b?.fit;
 }
 
 export type HuddleService = ReturnType<typeof createHuddleService>;

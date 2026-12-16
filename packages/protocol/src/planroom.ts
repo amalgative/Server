@@ -37,7 +37,7 @@
  */
 
 import { z } from "zod";
-import { parseRoomId } from "./messages.ts";
+import { parseRoomId } from "./roomId.ts";
 
 /**
  * Bump the MAJOR when a stored record or a reply below changes MEANING, so an old client
@@ -450,7 +450,12 @@ export const BreakCheckoutRequestSchema = z
   .strict();
 
 export const PlanroomInviteRequestSchema = z
-  .object({ email: z.string().trim().min(3).max(254), role: PlanroomInviteRoleSchema })
+  .object({
+    email: z.string().trim().min(3).max(254),
+    role: PlanroomInviteRoleSchema,
+    /** Plaintext join code for sending an invite email (verified against codeHash, never stored). */
+    code: z.string().min(1).max(200).optional(),
+  })
   .strict();
 export const PlanroomInviteRemoveSchema = z.object({ email: z.string().trim().min(1).max(254) }).strict();
 export const PlanroomModeRequestSchema = z
@@ -524,3 +529,36 @@ export const StartHuddleRequestSchema = z
     retentionDays: z.number().int().min(1).max(3650).nullable().optional(),
   })
   .strict();
+
+export const PlanroomStateFrameSchema = z
+  .object({
+    t: z.literal("planroomState"),
+    planroomId: PlanroomIdSchema,
+    title: z.string().min(1),
+    state: PlanroomStateSchema,
+    mode: PlanroomModeSchema,
+    lockMode: LockModeSchema,
+    folders: z.array(z.string()),
+    files: z.array(
+      z
+        .object({
+          fileId: FileIdSchema,
+          folder: z.string(),
+          name: z.string().min(1),
+          currentVersion: z.number().int().min(1),
+          checkout: z
+            .object({
+              holder: z.string().min(1),
+              since: z.number().int().nonnegative(),
+              mode: LockModeSchema,
+              note: z.string().optional(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict(),
+    ),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type PlanroomStateFrame = z.infer<typeof PlanroomStateFrameSchema>;

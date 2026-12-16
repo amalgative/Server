@@ -167,7 +167,8 @@ test("POST /admin/backup requires auth and streams a consistent readable SQLite 
         const row = db.prepare("SELECT id, role FROM members WHERE id = ?").get("grace@firm.example") as
           | { id: string; role: string }
           | undefined;
-        assert.deepEqual(row, { id: "grace@firm.example", role: "owner" });
+        assert.ok(row);
+        assert.deepEqual({ ...row }, { id: "grace@firm.example", role: "owner" });
       } finally {
         db.close();
       }
@@ -192,7 +193,7 @@ test("POST /admin/links/revoke invalidates Plan Room /s/ shares and unpins their
       body: PDF,
     });
     assert.equal(up.status, 201);
-    const fileId = ((await up.json()) as { file: { fileId: string } }).file.fileId;
+    const fileId = ((await up.json()) as { fileId: string }).fileId;
 
     const shareRes = await call(
       "POST",

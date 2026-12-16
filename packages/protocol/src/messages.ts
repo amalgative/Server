@@ -27,7 +27,11 @@ import {
   DraftTagSchema,
 } from "./draft.ts";
 import { HuddleStateFrameSchema, RoomStateFrameSchema } from "./huddle.ts";
+import { PlanroomStateFrameSchema } from "./planroom.ts";
 import { CHAT_BODY_MAX, ChatMessageSchema } from "./chat.ts";
+import { RoomScopeSchema, type RoomScope, parseRoomId } from "./roomId.ts";
+
+export { RoomScopeSchema, type RoomScope, parseRoomId };
 
 export const PROTOCOL_VERSION = 1;
 
@@ -41,10 +45,6 @@ export const PRODUCT_SCHEMA_VERSIONS: Readonly<Record<ClientProduct, string>> = 
   draft: DRAFT_SCHEMA_VERSION,
   sequence: SHEET_SCHEMA_VERSION,
 };
-
-/** A room id and its parsed scope. */
-export const RoomScopeSchema = z.enum(["doc", "project"]);
-export type RoomScope = z.infer<typeof RoomScopeSchema>;
 
 /**
  * Ephemeral presence for one member — never persisted.
@@ -674,24 +674,9 @@ export const ServerMsgSchema = z.discriminatedUnion("t", [
    */
   HuddleStateFrameSchema,
   RoomStateFrameSchema,
+  PlanroomStateFrameSchema,
 ]);
 export type ServerMsg = z.infer<typeof ServerMsgSchema>;
-
-/** Parse a room id into `{ scope, projectId, docId? }`. Returns null if malformed. */
-export function parseRoomId(
-  room: string,
-): { scope: RoomScope; projectId: string; docId?: string } | null {
-  const [head, ...rest] = room.split(":");
-  const body = rest.join(":");
-  if (head === "project" && body) return { scope: "project", projectId: body };
-  if (head === "doc" && body.includes("/")) {
-    const slash = body.indexOf("/");
-    const projectId = body.slice(0, slash);
-    const docId = body.slice(slash + 1);
-    if (projectId && docId) return { scope: "doc", projectId, docId };
-  }
-  return null;
-}
 
 /** Return the expected wire schema version string for a product (or legacy room schema). */
 export function expectedSchemaFor(product?: ClientProduct): string {

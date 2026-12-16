@@ -13,7 +13,7 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { createServer as createHttpsServer } from "node:https";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { createWriteStream, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Entitlement } from "@amalgative/licensing";
@@ -114,6 +114,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
     store, secret, hostCode: config.hostCode ?? "", dataDir: config.dataDir, rooms: manager,
     links: { store, workspaceId: config.workspaceId }, publicUrl: mailSettings.config.publicUrl,
     huddles: { create: (raw, opts) => huddles.create(raw, opts) },
+    mailer,
   });
   planroomsRef = planrooms;
   /* Plan Room retention (docs/PLANROOM.md §6): hourly and at boot, beside Huddle's. */
@@ -1482,33 +1483,10 @@ const MAX_JSON_BODY = 256 * 1024;
 const MAX_MANIFEST_BODY = 1024 * 1024;
 
 /**
- * Read a PDF upload, hashing as it arrives, refusing at `cap` WITHOUT buffering past it.
- *
- * ⚠⚠ Two refusals, because a client need not say how big its body is:
- *  - a DECLARED `Content-Length` over the cap is refused before a single byte is read;
- *  - a chunked body is read until it crosses the cap, then the connection is cut.
- * Either way the server holds at most `cap` bytes — never the whole oversized upload,
- * which is the §A11 step-4 gate ("a 300 MB upload is refused at the cap without
- * buffering"). ⚠ Under the cap the bytes ARE held in memory, because the store writes a
- * blob whole; streaming to disk is the cloud store's job (S3) and a later self-hosted one.
+ * Stream a PDF upload to a temporary file, hashing as it arrives and enforcing `cap`
+ * without holding incoming chunks in RAM.
  */
 function readPdfCapped(req: IncomingMessage, res: ServerResponse, cap: number, cb: (bytes: Uint8Array, sha256: string) => void): void {
-  /*
-   * ⚠⚠ Refuse, then DRAIN — never destroy the socket straight away. Closing a connection
-   * that still has unread incoming bytes makes TCP send a RESET, and a reset can discard
-   * the 413 before the client reads it: the uploader sees "connection reset" instead of
-   * "too large". The first version did exactly that and its test passed by timing luck.
-   * So: answer, stop KEEPING bytes (the discarding listener holds nothing, which is what
-   * "without buffering" means), keep READING so the close is clean, and cut the socket
-   * after a short grace period so a client that never stops sending cannot hold it open.
-   */
-  /*
-   * ⚠⚠ And NO `connection: close`. With it, Node shuts the socket the moment the 413 is
-   * written — while the uploader is still sending — so the uploader's next write fails with
-   * EPIPE and it never reads the response at all. Measured: the test's chunked upload got
-   * `write EPIPE` at 2 MB instead of a 413. Leaving the connection open, and draining, is
-   * what lets the refusal actually arrive.
-   */
   const tooLarge = () => {
     res.writeHead(413, { "content-type": "application/json" });
     res.end(JSON.stringify({ reason: `larger than this server accepts (${Math.round(cap / 1048576)} MB)` }));
@@ -1519,26 +1497,85 @@ function readPdfCapped(req: IncomingMessage, res: ServerResponse, cap: number, c
   };
   const declared = Number(req.headers["content-length"]);
   if (Number.isFinite(declared) && declared > cap) return tooLarge();
+
+  const tmpPath = join(tmpdir(), `amed-upload-${randomBytes(8).toString("hex")}.pdf`);
+  const ws = createWriteStream(tmpPath, { flags: "wx", mode: 0o600 });
   const hash = createHash("sha256");
-  const chunks: Buffer[] = [];
   let total = 0;
   let refused = false;
+  let failed = false;
+  let ended = false;
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      /* ignore ENOENT */
+    }
+  };
+
+  ws.on("drain", () => {
+    if (!refused && !failed) req.resume();
+  });
+
+  ws.on("error", () => {
+    if (refused || failed) return;
+    failed = true;
+    cleanup();
+    req.destroy();
+    if (!res.headersSent) json(res, 500, { error: "upload failed" });
+  });
+
   req.on("data", (c: Buffer) => {
-    if (refused) return;
+    if (refused || failed) return;
     total += c.length;
     if (total > cap) {
       refused = true;
-      chunks.length = 0; // let go of what was held
+      ws.destroy();
+      cleanup();
       return tooLarge();
     }
     hash.update(c);
-    chunks.push(c);
+    if (!ws.write(c)) req.pause();
   });
+
   req.on("end", () => {
-    if (!refused) cb(new Uint8Array(Buffer.concat(chunks, total)), hash.digest("hex"));
+    ended = true;
+    if (refused || failed) return;
+    ws.end(() => {
+      if (refused || failed) return cleanup();
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(readFileSync(tmpPath));
+      } catch {
+        cleanup();
+        if (!res.headersSent) json(res, 500, { error: "upload failed" });
+        return;
+      } finally {
+        cleanup();
+      }
+      cb(bytes, hash.digest("hex"));
+    });
   });
+
+  req.on("close", () => {
+    if (!req.complete && !ended && !refused && !failed) {
+      failed = true;
+      ws.destroy();
+      cleanup();
+    }
+  });
+
   req.on("error", () => {
-    if (!refused && !res.headersSent) json(res, 400, { error: "upload interrupted" });
+    if (!refused && !failed) {
+      failed = true;
+      ws.destroy();
+      cleanup();
+      if (!res.headersSent) json(res, 400, { error: "upload interrupted" });
+    }
   });
 }
 

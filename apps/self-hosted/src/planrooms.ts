@@ -63,6 +63,7 @@ import {
   type ErrorCode,
   type PlanroomAction,
   type PlanroomRole,
+  type PlanroomStateFrame,
   type ServerMsg,
   type WireRole,
 } from "@amalgative/protocol";
@@ -77,6 +78,7 @@ import {
   type CheckoutRecord,
 } from "@amalgative/storage";
 import { hashSecret, newCode, normaliseCode, normaliseIdentity, roundSnapshotKey, secretMatches, wireRoleOf } from "./huddles.ts";
+import { buildPlanroomInvite, isMailbox, mailEvent, mayMail, type Built, type Mailer } from "./mail.ts";
 
 /** A ticket lives ten minutes and is re-minted by joining again — Huddle's TTL. */
 export const PLANROOM_TICKET_TTL_MS = 10 * 60_000;
@@ -178,6 +180,7 @@ export interface PlanroomServiceDeps {
    * Absent: that route answers 501.
    */
   huddles?: { create(raw: unknown, opts: { admin: boolean }): Promise<Reply> };
+  mailer?: Mailer;
 }
 
 export type Reply = { status: number; body: unknown };
@@ -390,6 +393,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
       if (r.ok) await event(g.p.id, g.claims.identity, "delete-folder", req.data.path);
     }
     if (!r.ok) { const [status, reason] = FOLDER_REFUSALS[r.reason]!; return { status, body: { reason } }; }
+    void notifyControl(g.p.id);
     return { status: 200, body: { ok: true, folders: await deps.store.listFolders(g.p.id) } };
   }
 
@@ -421,6 +425,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
       return { status: 500, body: { reason: "internal" } };
     }
     await event(g.p.id, g.claims.identity, "add-file", { fileId, folder, name: a.name });
+    void notifyControl(g.p.id);
     return { status: 201, body: { fileId, folder, name: a.name, version: 1, pdfHash: a.sha256, bytes: a.bytes.length } };
   }
 
@@ -445,6 +450,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
       return { status, body: { reason } };
     }
     await event(g.p.id, g.claims.identity, "edit-file", { fileId: a.fileId, ...req.data });
+    void notifyControl(g.p.id);
     return { status: 200, body: await fileView(r.file, g.p) };
   }
 
@@ -465,6 +471,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     deps.rooms?.discardWhere((id) => id === room, "this file was deleted from the Plan Room", "unauthorized");
     roomSubs.delete(room);
     await event(g.p.id, g.claims.identity, "delete-file", a.fileId);
+    void notifyControl(g.p.id);
     return { status: 200, body: { ok: true } };
   }
 
@@ -492,6 +499,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     await event(g.p.id, g.claims.identity, "check-out", { fileId: a.fileId, mode });
     /* The explanation to people already looking at it; the enforcement is `writeGate`. */
     if (mode === "document") await tellFileRoom(g.p, a.fileId);
+    void notifyControl(g.p.id);
     return { status: 200, body: await fileView(r.file, g.p) };
   }
 
@@ -518,6 +526,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     }
     await event(g.p.id, g.claims.identity, "check-in", { fileId: a.fileId, version: r.version?.version ?? null });
     if (before?.checkout?.mode === "document") await tellFileRoom(g.p, a.fileId);
+    void notifyControl(g.p.id);
     return {
       status: 200,
       body: { version: r.version?.version ?? null, unchanged: r.version === null, file: await fileView(r.file, g.p) },
@@ -536,6 +545,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     }
     await event(g.p.id, g.claims.identity, "undo-check-out", a.fileId);
     if (r.released.mode === "document") await tellFileRoom(g.p, a.fileId);
+    void notifyControl(g.p.id);
     return { status: 200, body: { released: true } };
   }
 
@@ -566,6 +576,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     }
     await event(g.p.id, g.claims.identity, "break-check-out", { fileId: a.fileId, holder: r.released.holder, since: r.released.since, stale: view.stale });
     if (r.released.mode === "document") await tellFileRoom(g.p, a.fileId);
+    void notifyControl(g.p.id);
     return { status: 200, body: { broken: checkoutView(r.released, g.p) } };
   }
 
@@ -859,16 +870,30 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     return { status: 200, body: { mode: g.p.mode, openRole: g.p.openRole, invites } };
   }
 
+  async function sendInviteMail(p: PlanroomRecord, to: string, built: Built): Promise<{ sent: boolean; reason?: string; text: string }> {
+    if (!built.ok) return { sent: false, reason: built.error, text: "" };
+    const invites = await deps.store.listPlanroomInvites(p.id);
+    const permit = mayMail(to, "invite", { invites, verifiedAttendees: [], hostEmail: isMailbox(p.host) ? p.host : null });
+    if (!permit.ok) return { sent: false, reason: permit.message, text: built.mail.text };
+    if (!deps.mailer?.enabled) return { sent: false, reason: "email is not set up on this server", text: built.mail.text };
+    const result = await deps.mailer.send({ permit: permit.permit, mail: built.mail });
+    await deps.store.appendPlanroomEvent({ planroomId: p.id, at: now(), who: "server", ...mailEvent("invite", to, result) });
+    return result.ok ? { sent: true, text: built.mail.text } : { sent: false, reason: result.error, text: built.mail.text };
+  }
+
   /**
    * Add someone, or change their role. ⚠ Granting Manage, or changing or removing someone
    * who HAS Manage, is the host's alone — Manage cannot mint more Manage, nor strip a peer.
-   * ⚠ Nothing is mailed in P1 (§8.4 Q-P5): the reply is what the host copies to them.
+   * When `code` is given, verifies it against `codeHash` and sends (or returns) invite mail.
    */
   async function putInvite(a: { planroomId: string; authorization?: string; body: unknown }): Promise<Reply> {
     const g = await asRole(a.authorization, a.planroomId, "invite");
     if (!g.ok) return g.reply;
     const req = PlanroomInviteRequestSchema.safeParse(a.body);
-    if (!req.success) return { status: 400, body: { reason: "an invite is { email, role: view | markup | manage }" } };
+    if (!req.success) return { status: 400, body: { reason: "an invite is { email, role: view | markup | manage, code? }" } };
+    if (req.data.code !== undefined && !(await secretMatches(normaliseCode(req.data.code), g.p.codeHash))) {
+      return { status: 400, body: { reason: "code does not match this Plan Room" } };
+    }
     const email = normaliseIdentity(req.data.email);
     const prior = (await deps.store.listPlanroomInvites(g.p.id)).find((i) => i.email === email);
     if ((req.data.role === "manage" || prior?.role === "manage") && !mayTakePlanroom(g.claims.role, "grantManage")) {
@@ -877,6 +902,21 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     await deps.store.putPlanroomInvite({ planroomId: g.p.id, email, role: req.data.role, invitedAt: now() });
     await event(g.p.id, g.claims.identity, "invite", { email, role: req.data.role });
     await dropThoseWithoutRole(g.p);
+    if (req.data.code !== undefined) {
+      const mail = await sendInviteMail(
+        g.p,
+        email,
+        buildPlanroomInvite({
+          title: g.p.title,
+          hostName: g.p.host,
+          code: req.data.code,
+          role: req.data.role,
+          hasPassword: g.p.passwordHash !== undefined,
+          publicUrl: deps.publicUrl ?? null,
+        }),
+      );
+      return { status: 200, body: { email, role: req.data.role, mail } };
+    }
     return { status: 200, body: { email, role: req.data.role, mailed: false } };
   }
 
@@ -909,6 +949,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     await deps.store.updatePlanroom(next);
     await event(g.p.id, g.claims.identity, "mode", req.data);
     const disconnected = await dropThoseWithoutRole(next);
+    void notifyControl(g.p.id);
     return { status: 200, body: { mode: next.mode, openRole: next.openRole, disconnected } };
   }
 
@@ -946,6 +987,7 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     await deps.store.updatePlanroom(next);
     /* ⚠ Never the password, not even its presence in the detail beyond a flag. */
     await event(g.p.id, g.claims.identity, "settings", { ...s, ...(s.password !== undefined ? { password: s.password === null ? "removed" : "changed" } : {}) });
+    void notifyControl(g.p.id);
     return { status: 200, body: { title: next.title, lockMode: next.lockMode, retentionDays: next.retentionDays, staleDays: next.staleDays, hasPassword: !!next.passwordHash } };
   }
 
@@ -994,17 +1036,67 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
   const roomSubs = new Map<string, Set<Sub>>();
   let closing = false;
 
+  async function buildControlFrame(planroomId: string): Promise<PlanroomStateFrame | null> {
+    const p = await deps.store.getPlanroom(planroomId);
+    if (!p || p.state === "deleted") return null;
+    const folders = await deps.store.listFolders(planroomId);
+    const files = (await deps.store.listFiles(planroomId)).map((f) => ({
+      fileId: f.fileId,
+      folder: f.folder,
+      name: f.name,
+      currentVersion: f.currentVersion,
+      ...(f.checkout ? { checkout: f.checkout } : {}),
+    }));
+    return {
+      t: "planroomState",
+      planroomId: p.id,
+      title: p.title,
+      state: p.state,
+      mode: p.mode,
+      lockMode: p.lockMode,
+      folders,
+      files,
+      updatedAt: p.updatedAt,
+    };
+  }
+
+  async function notifyControl(planroomId: string): Promise<void> {
+    try {
+      const subs = roomSubs.get(planroomControlRoom(planroomId));
+      if (!subs || subs.size === 0 || closing) return;
+      const frame = await buildControlFrame(planroomId);
+      if (!frame || closing) return;
+      for (const sub of subs) sub.send(frame);
+    } catch (e) {
+      if (!closing) console.error(`[planrooms] could not push planroomState: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   function onJoin(room: string, peer: { clientId: string; send(msg: ServerMsg): void }, context: unknown): (() => void) | void {
     if (!isPlanroomContext(context)) return;
     const sub: Sub = { send: (m) => peer.send(m), identity: context.identity, role: context.role, clientId: peer.clientId, room };
     const set = roomSubs.get(room) ?? new Set<Sub>();
     set.add(sub);
     roomSubs.set(room, set);
-    void tellJoiner(context.planroomId, room, sub);
+    if (parseRoomId(room)?.scope === "project") {
+      void tellControlJoiner(context.planroomId, sub);
+    } else {
+      void tellJoiner(context.planroomId, room, sub);
+    }
     return () => {
       set.delete(sub);
       if (set.size === 0 && roomSubs.get(room) === set) roomSubs.delete(room);
     };
+  }
+
+  async function tellControlJoiner(planroomId: string, sub: Sub): Promise<void> {
+    try {
+      if (closing) return;
+      const frame = await buildControlFrame(planroomId);
+      if (frame && !closing) sub.send(frame);
+    } catch (e) {
+      if (!closing) console.error(`[planrooms] could not tell control joiner its state: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** A joiner of a file room is told at once if, for THEM, it is read-only. Never rejects. */

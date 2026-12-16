@@ -294,6 +294,7 @@ export function formatMailDate(ms: number): string {
 }
 
 const ROLE_WORDS = { view: "view the drawings", markup: "view and mark up the drawings", manage: "mark up and manage the Huddle" } as const;
+const PLANROOM_ROLE_WORDS = { view: "view the shared files", markup: "view and mark up the shared files", manage: "manage files and invites in the Plan Room" } as const;
 
 export interface InviteInput {
   title: string;
@@ -333,6 +334,25 @@ export function buildInvite(i: InviteInput): Built {
     `Redline must be on a network that can reach ${new URL(i.publicUrl).host}. If it cannot connect, ask ${host}.`,
   ];
   return { ok: true, mail: { kind: "invite", subject: oneLine(`Invitation: ${title}`), text: lines.join("\n") } };
+}
+
+/** Plan Room invite email — same safety guarantees as `buildInvite`. */
+export function buildPlanroomInvite(i: InviteInput): Built {
+  if (!i.publicUrl) return { ok: false, error: NO_PUBLIC_URL };
+  const title = oneLine(i.title);
+  const host = oneLine(i.hostName);
+  const lines = [
+    `${host} has invited you to a Plan Room in Amalgative Redline: "${title}".`,
+    ...(i.role ? ["", `You will be able to ${PLANROOM_ROLE_WORDS[i.role]}.`] : []),
+    "",
+    "Open Redline, choose Join a Plan Room, and enter:",
+    `  Server: ${i.publicUrl}`,
+    `  Code:   ${i.code}`,
+    ...(i.hasPassword ? ["", "This Plan Room has a password. The host will tell you the password — it is never sent by email."] : []),
+    "",
+    `Redline must be on a network that can reach ${new URL(i.publicUrl).host}. If it cannot connect, ask ${host}.`,
+  ];
+  return { ok: true, mail: { kind: "invite", subject: oneLine(`Plan Room Invitation: ${title}`), text: lines.join("\n") } };
 }
 
 export const VERIFICATION_CODE_TTL_MS = 10 * 60_000;

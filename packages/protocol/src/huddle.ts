@@ -465,8 +465,22 @@ export const SetPresenterRequestSchema = z
   .object({ identity: z.string().trim().min(1).max(320).nullable() })
   .strict();
 export type SetPresenterRequest = z.infer<typeof SetPresenterRequestSchema>;
+export const PRESENTER_VIEWPORT_FITS = ["page", "width", "custom"] as const;
+export const PresenterViewportSchema = z
+  .object({
+    zoom: z.number().finite().positive().max(64).optional(),
+    x: z.number().finite().min(-1e6).max(1e6).optional(),
+    y: z.number().finite().min(-1e6).max(1e6).optional(),
+    fit: z.enum(PRESENTER_VIEWPORT_FITS).optional(),
+  })
+  .strict();
+export type PresenterViewport = z.infer<typeof PresenterViewportSchema>;
 export const PresenterAtRequestSchema = z
-  .object({ docId: HuddleDocIdSchema, page: z.number().int().min(0).max(100_000) })
+  .object({
+    docId: HuddleDocIdSchema,
+    page: z.number().int().min(0).max(100_000),
+    viewport: PresenterViewportSchema.optional(),
+  })
   .strict();
 export type PresenterAtRequest = z.infer<typeof PresenterAtRequestSchema>;
 export const FollowRequestSchema = z.object({ following: z.boolean() }).strict();
@@ -548,6 +562,7 @@ export const HuddleStateFrameSchema = z
         name: z.string().min(1),
         docId: HuddleDocIdSchema.optional(),
         page: z.number().int().min(0).optional(),
+        viewport: PresenterViewportSchema.optional(),
         followers: z.number().int().min(0),
       })
       .strict()
