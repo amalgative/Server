@@ -46,6 +46,7 @@ test("tools/publicSnapshot.json is structurally valid and covers every tracked t
       "README.md",
       "SECURITY.md",
       "apps",
+      "cloud-private",
       "docs",
       "infra",
       "package-lock.json",

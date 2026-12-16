@@ -47,3 +47,4 @@ export * from "./chat.ts";
 // mirrors it, (11)'s direction. Its own PLANROOM_SCHEMA_VERSION. ⚠ It adds NO frame and NO
 // error code to messages.ts — see the file header for what deliberately does not change.
 export * from "./planroom.ts";
+export * from "./extensions.ts";

@@ -21,6 +21,7 @@ import {
   narrowHistory,
   roleCanWrite,
   type ChatMessage,
+  type CommentOp,
   type HistoryEntry,
   type ServerMsg,
   type Presence,
@@ -214,7 +215,22 @@ export interface WsHostOptions {
    * Added for a Huddle's §63.5 counts (markups per document, who is looking at what).
    */
   onActivity?: (roomId: string, clientId: string, kind: "op" | "presence", context: unknown) => void;
+  /**
+   * Optional domain event stream fired after state-mutating frames succeed
+   * (chat messages, comments, Draft pushes, Draft branches). Listener errors are
+   * isolated and never interrupt WebSocket delivery.
+   */
+  onDomainEvent?: RoomDomainEventListener;
 }
+
+/** Semantic room events emitted for external activity feeds or mention routers. */
+export type RoomDomainEvent =
+  | { kind: "chat.message"; roomId: string; at: number; actor: string; message: ChatMessage }
+  | { kind: "comment.ops"; roomId: string; at: number; actor: string; ops: readonly CommentOp[] }
+  | { kind: "draft.push"; roomId: string; at: number; actor: string; branch: string; count: number; head: number }
+  | { kind: "draft.branch"; roomId: string; at: number; actor: string; branch: string; from: string; forkSeq: number };
+
+export type RoomDomainEventListener = (event: RoomDomainEvent) => void;
 
 /** The frames `writeGate` is asked about. */
 export const WRITE_KINDS = ["op", "sheetOp", "commentOp", "sheetColumns", "draftPush", "draftBranch", "draftIdReq", "chatSend"] as const;
@@ -257,6 +273,14 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
   const chatStore = opts.chatStore ?? asChatPersistence(manager.getPersistence?.());
   const historyStore = asSheetHistoryPersistence(manager.getPersistence?.());
   const limits: WsLimits = { ...DEFAULT_LIMITS, ...opts.limits };
+  const emitDomainEvent = (ev: RoomDomainEvent): void => {
+    if (!opts.onDomainEvent) return;
+    try {
+      opts.onDomainEvent(ev);
+    } catch {
+      /* Listener errors must never disrupt WebSocket delivery. */
+    }
+  };
   const wss = new WebSocketServer({ server, path: opts.path, maxPayload: limits.maxMessageBytes });
   const alive = new WeakMap<WebSocket, boolean>();
 
@@ -628,11 +652,20 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
             return sendError(conn, "rate_limited", "slow down: op rate limit exceeded");
           }
           tokens -= msg.ops.length;
-          const { refused: refusedComments } = room.applyCommentOps(
+          const { accepted: acceptedComments, refused: refusedComments } = room.applyCommentOps(
             conn.id,
             msg.ops,
             room.sheetGrantOf(conn.id),
           );
+          if (acceptedComments.length > 0) {
+            emitDomainEvent({
+              kind: "comment.ops",
+              roomId,
+              at: nowC,
+              actor: verifiedIdentity ?? identity ?? conn.id,
+              ops: acceptedComments,
+            });
+          }
           // ⚠ Back to the author only — a refusal names a row the others may not
           // be allowed to know exists.
           if (refusedComments.length > 0) {
@@ -682,11 +715,21 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
           // ⚠ The pusher gets its deltas back with their `seq`, which the fan-out to
           // peers deliberately skips it for. Without this the client that made the
           // edit is the only one that does not know where its own work landed.
+          const head = room.draftHead(msg.branch);
           conn.send({
             t: "draftLog",
             branch: msg.branch,
             entries: res,
-            head: room.draftHead(msg.branch),
+            head,
+          });
+          emitDomainEvent({
+            kind: "draft.push",
+            roomId,
+            at: now,
+            actor: verifiedIdentity ?? identity ?? conn.id,
+            branch: msg.branch,
+            count: res.length,
+            head,
           });
           return;
         }
@@ -711,6 +754,15 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
           if (typeof res === "string") {
             return conn.send({ t: "draftRefused", reason: res, branch: msg.name });
           }
+          emitDomainEvent({
+            kind: "draft.branch",
+            roomId,
+            at: Date.now(),
+            actor: verifiedIdentity ?? identity ?? conn.id,
+            branch: msg.name,
+            from: msg.from,
+            forkSeq: msg.forkSeq,
+          });
           return;
         }
         case "draftIdReq": {
@@ -764,6 +816,13 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
             }
           }
           room.broadcast({ t: "chatMessage", message });
+          emitDomainEvent({
+            kind: "chat.message",
+            roomId,
+            at: nowChat,
+            actor: sender,
+            message,
+          });
           return;
         }
         case "chatHistoryReq": {

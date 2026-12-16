@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/licensing",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "type": "module",
   "description": "Signed entitlement keys + license/seat gates for Amalgative servers.",
@@ -11,7 +11,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@amalgative/protocol": "0.2.4"
+    "@amalgative/protocol": "0.2.5"
   },
   "license": "Apache-2.0"
 }

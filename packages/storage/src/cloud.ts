@@ -20,6 +20,7 @@ import type { RoomStore } from "./store.ts";
 import { PgPermissionStore, type PermissionStore } from "./permissions.ts";
 import { DEFAULT_HISTORY_PAGE, type SheetHistoryStore } from "./sheetHistory.ts";
 import { CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
+import { blobStoreFromS3, type BlobMeta, type BlobStore } from "./blobs.ts";
 
 /** Just the two SQL calls the store makes. */
 export interface PgLike {
@@ -33,10 +34,16 @@ export interface RedisLike {
   get(key: string): Promise<string | null>;
   del(key: string): Promise<void>;
 }
-/** Object storage put/get. */
+/** Object storage put/get with optional metadata, delete, and presigned URLs. */
 export interface S3Like {
-  put(key: string, bytes: Uint8Array): Promise<void>;
+  put(key: string, bytes: Uint8Array, opts?: { contentType?: string }): Promise<void>;
   get(key: string): Promise<Uint8Array | null>;
+  head?(key: string): Promise<BlobMeta | null>;
+  delete?(key: string): Promise<boolean>;
+  presignGet?(
+    key: string,
+    opts?: { ttlSeconds?: number; filename?: string; contentType?: string },
+  ): Promise<string | null>;
 }
 
 export interface CloudStoreDeps {
@@ -149,6 +156,15 @@ export class CloudStore implements RoomStore, PermissionStore, SheetHistoryStore
   }
   async getBlob(key: string): Promise<Uint8Array | null> {
     return this.s3.get(key);
+  }
+  async headBlob(key: string): Promise<BlobMeta | null> {
+    return this.asBlobStore().head(key);
+  }
+  async deleteBlob(key: string): Promise<boolean> {
+    return this.asBlobStore().delete(key);
+  }
+  asBlobStore(): BlobStore {
+    return blobStoreFromS3(this.s3);
   }
 
   // ── Append-only sheet history (SheetHistoryStore parity) ─────────────────

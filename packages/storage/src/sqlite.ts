@@ -9,6 +9,8 @@
  * (the editor's `amed_embed_pdf`).
  */
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import type { BlobMeta, BlobStore } from "./blobs.ts";
 import {
   WorkspacePermissionsSchema,
   PublishedLinkSchema,
@@ -698,6 +700,31 @@ export class SqliteStore
       | { bytes: Uint8Array }
       | undefined;
     return row ? row.bytes : null;
+  }
+
+  async headBlob(key: string): Promise<BlobMeta | null> {
+    const row = this.db.prepare("SELECT bytes FROM blobs WHERE key = ?").get(key) as
+      | { bytes: Uint8Array }
+      | undefined;
+    if (!row) return null;
+    return {
+      size: row.bytes.byteLength,
+      etag: createHash("sha256").update(row.bytes).digest("hex"),
+    };
+  }
+
+  async deleteBlob(key: string): Promise<boolean> {
+    const res = this.db.prepare("DELETE FROM blobs WHERE key = ?").run(key);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  asBlobStore(): BlobStore {
+    return {
+      put: (key, bytes) => this.putBlob(key, bytes),
+      get: (key) => this.getBlob(key),
+      head: (key) => this.headBlob(key),
+      delete: (key) => this.deleteBlob(key),
+    };
   }
 
   // ── The authored permission model (D15(i)) ──────────────────────────────

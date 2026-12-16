@@ -4,6 +4,13 @@
  * `.amed`), cloud (Postgres + Redis + S3 via injected clients).
  */
 export type { RoomStore } from "./store.ts";
+export {
+  MemoryBlobStore,
+  blobStoreFromS3,
+  type BlobMeta,
+  type BlobStore,
+  type S3CompatibleBlobTarget,
+} from "./blobs.ts";
 // The authored permission model (amalgative_manage D15(i)). SqliteStore implements
 // this alongside RoomStore; MemoryPermissionStore is the test/ephemeral one.
 export type { PermissionStore } from "./permissions.ts";

@@ -28,6 +28,7 @@
     { "path": "CLAUDE.md", "reason": "internal session instructions and workspace notes" },
     { "path": "Last_session.md", "reason": "internal session handoff notes" },
     { "path": "Licence_ideas.md", "reason": "internal licensing scratch notes" },
+    { "path": "cloud-private", "reason": "private Amalgative Cloud / Enterprise service scaffold (excluded from Apache-2.0 public snapshots)" },
     { "path": "docs/LICENSING.md", "reason": "internal pre-OSS licensing design document" },
     { "path": ".github/workflows/couplings.yml", "reason": "internal workflow checking out private sibling repositories" }
   ],

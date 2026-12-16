@@ -18,6 +18,7 @@ import {
   type JsonWebKeyInput,
 } from "node:crypto";
 import type { AuthChallengeRow, AuthSessionRow, LinkRateLimiter, SqliteStore } from "@amalgative/storage";
+import type { ClaimsRoleMapper, OidcClaims } from "@amalgative/protocol";
 import type { SelfHostedConfig } from "./config.ts";
 import {
   buildSignInMail,
@@ -75,6 +76,12 @@ export interface AuthServiceDeps {
   limiter: LinkRateLimiter;
   now?: () => number;
   fetchFn?: typeof fetch;
+  /**
+   * Optional OIDC claims-to-role policy hook. When provided, it runs after ID token
+   * signature/issuer/nonce validation and replaces the default email/domain allowlist
+   * check (`allow` denies sign-in with HTTP 403; `role` syncs `store.upsertMember`).
+   */
+  claimsMapper?: ClaimsRoleMapper;
 }
 
 export interface AuthService {
@@ -485,7 +492,7 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
     return jwksCache.keys;
   }
 
-  async function verifyIdToken(idToken: string, discovery: OidcDiscovery, expectedNonce: string): Promise<{ email: string; name: string }> {
+  async function verifyIdToken(idToken: string, discovery: OidcDiscovery, expectedNonce: string): Promise<OidcClaims> {
     const parts = idToken.split(".");
     if (parts.length !== 3) throw new Error("malformed id_token");
     const [hdrPart, payPart, sigPart] = parts as [string, string, string];
@@ -554,9 +561,16 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
       throw new Error("id_token missing valid email claim");
     }
 
+    const groups = Array.isArray(payload.groups)
+      ? payload.groups.filter((g): g is string => typeof g === "string" && g.trim().length > 0)
+      : undefined;
+
     return {
+      ...(typeof payload.sub === "string" ? { sub: payload.sub } : {}),
       email: normaliseAddress(payload.email),
       name: typeof payload.name === "string" ? payload.name.trim() : "",
+      ...(groups ? { groups } : {}),
+      raw: payload,
     };
   }
 
@@ -660,9 +674,10 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
     }
 
     const secretsToScrub = oidcClientSecret ? [oidcClientSecret, encodeURIComponent(oidcClientSecret)] : [];
-    let claims: { email: string; name: string };
+    let claims: OidcClaims;
+    let discovery: OidcDiscovery;
     try {
-      const discovery = await getDiscovery();
+      discovery = await getDiscovery();
       const form = new URLSearchParams({
         grant_type: "authorization_code",
         code,
@@ -694,7 +709,22 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
         : { status: 401, body: { error: msg } };
     }
 
-    if (!isIdentityAllowed(claims.email)) {
+    if (deps.claimsMapper) {
+      const decision = await deps.claimsMapper(claims, {
+        issuer: discovery.issuer,
+        provider: "oidc",
+        workspaceId: config.workspaceId,
+      });
+      if (!decision.allow) {
+        const msg = decision.reason?.trim() || "this account is not permitted to sign in on this server";
+        return req.acceptHtml
+          ? { status: 403, html: renderSignInHtml({ ok: false, message: msg }), headers: NO_STORE_HEADERS }
+          : { status: 403, body: { error: msg } };
+      }
+      if (decision.role) {
+        store.upsertMember(claims.email, decision.role);
+      }
+    } else if (!isIdentityAllowed(claims.email)) {
       const msg = "this account is not permitted to sign in on this server";
       return req.acceptHtml
         ? { status: 403, html: renderSignInHtml({ ok: false, message: msg }), headers: NO_STORE_HEADERS }

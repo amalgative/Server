@@ -19,7 +19,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { readFileSync, realpathSync } from "node:fs";
 import { RoomManager, DEFAULT_MANAGER_CONFIG } from "@amalgative/sync-core";
-import { attachWsHost, type Authorizer } from "@amalgative/ws-host";
+import { attachWsHost, type Authorizer, type RoomDomainEventListener } from "@amalgative/ws-host";
 import { verifyTicket, SeatMeter, metersASeat } from "@amalgative/licensing";
 import { MemoryStore, CloudStore, FakePg, FakeRedis, FakeS3, type RoomStore, type PermissionStore } from "@amalgative/storage";
 import { PRODUCT_SCHEMA_VERSIONS, resolveGrant } from "@amalgative/protocol";
@@ -52,7 +52,7 @@ async function makeStore(config: SessionConfig): Promise<RoomStore> {
 
 export async function startSessionServer(
   config: SessionConfig,
-  override?: { store?: RoomStore; permissions?: PermissionStore },
+  override?: { store?: RoomStore; permissions?: PermissionStore; onDomainEvent?: RoomDomainEventListener },
 ): Promise<SessionHandle> {
   const store = override?.store ?? (await makeStore(config));
   /**
@@ -147,7 +147,7 @@ export async function startSessionServer(
       res.end();
     }
   });
-  const wss = attachWsHost(httpServer, { manager, authorize });
+  const wss = attachWsHost(httpServer, { manager, authorize, onDomainEvent: override?.onDomainEvent });
 
   await new Promise<void>((resolve) => httpServer.listen(config.port, config.host, resolve));
   const addr = httpServer.address();

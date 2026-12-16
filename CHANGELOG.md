@@ -2,6 +2,13 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.5
+
+### Added
+- **OIDC claims policy interface (`@amalgative/protocol`):** Added `OidcClaims`, `ClaimsMappingContext`, `ClaimsMappingDecision`, and `ClaimsRoleMapper`, wired into `apps/self-hosted` OIDC callback verification via optional `SelfHostedExtensions.claimsMapper` so external identity policy mappers can enforce claim/group access and sync roles without altering default self-hosted behavior.
+- **Unified `BlobStore` storage contract (`@amalgative/storage`):** Added `BlobMeta`, `BlobStore`, `MemoryBlobStore`, and `blobStoreFromS3` alongside `SqliteStore.asBlobStore()`, `SqliteStore.headBlob()`, `SqliteStore.deleteBlob()`, and optional `head` / `delete` / `presignGet` methods on `S3Like`, `FakeS3`, and `CloudStore`.
+- **Room & server domain event hooks (`@amalgative/ws-host`, `apps/self-hosted`, `apps/cloud-session-server`):** Exported `RoomDomainEvent` (`chat.message`, `comment.ops`, `draft.push`, `draft.branch`) and `ServerDomainEvent` with error-isolated `onRoomEvent` / `onServerEvent` listeners for downstream activity feeds and mention routing.
+
 ## 0.2.4
 
 ### Added & Fixed

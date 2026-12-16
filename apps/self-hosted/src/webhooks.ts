@@ -53,12 +53,24 @@ const isLoopback = (host: string): boolean => {
   return h === "127.0.0.1" || h === "localhost" || h === "::1";
 };
 
+export interface ServerDomainEvent {
+  id: string;
+  event: string;
+  at: number;
+  actor: string;
+  target: string;
+  detail: string;
+}
+
+export type ServerDomainEventListener = (event: ServerDomainEvent) => void;
+
 export interface WebhookServiceDeps {
   store: SqliteStore;
   dev: boolean;
   now?: () => number;
   fetchFn?: typeof fetch;
   lookupFn?: (host: string) => Promise<{ address: string }[]>;
+  onEvent?: ServerDomainEventListener;
 }
 
 export interface WebhookService {
@@ -169,6 +181,22 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
     const at = nowFn();
     const detail = ev.detail ?? "";
     const auditId = store.appendAudit({ at, actor: ev.actor, action: ev.action, target: ev.target, detail });
+    const deliveryId = `del-${auditId}-${randomBytes(4).toString("hex")}`;
+    const payload: ServerDomainEvent = {
+      id: deliveryId,
+      event: ev.action,
+      at,
+      actor: ev.actor,
+      target: ev.target,
+      detail,
+    };
+    if (deps.onEvent) {
+      try {
+        deps.onEvent(payload);
+      } catch {
+        /* Listener errors must never disrupt server audit emission. */
+      }
+    }
     let hooks: WebhookRecord[];
     try {
       hooks = store.listWebhooks();
@@ -178,8 +206,6 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
     const matching = hooks.filter((h) => h.enabled && (h.events.includes("*") || h.events.includes(ev.action)));
     if (matching.length === 0) return;
 
-    const deliveryId = `del-${auditId}-${randomBytes(4).toString("hex")}`;
-    const payload = { id: deliveryId, event: ev.action, at, actor: ev.actor, target: ev.target, detail };
     for (const hook of matching) {
       void deliverOne(hook, payload).catch(() => {});
     }

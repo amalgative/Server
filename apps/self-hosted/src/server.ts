@@ -24,7 +24,7 @@ import { createDraftSpaceService } from "./draftSpaces.ts";
 import { startSweeper } from "./huddleSweeper.ts";
 import { createMailer, mailStatusLine, parseMailSettings } from "./mail.ts";
 import { RoomManager, DEFAULT_MANAGER_CONFIG } from "@amalgative/sync-core";
-import { attachWsHost, type Authorizer } from "@amalgative/ws-host";
+import { attachWsHost, type Authorizer, type RoomDomainEventListener } from "@amalgative/ws-host";
 import { checkRoomCode } from "@amalgative/licensing";
 import {
   PRODUCT_SCHEMA_VERSIONS,
@@ -37,12 +37,13 @@ import {
   refusalMessage,
   refusalStatus,
   safeFilename,
+  type ClaimsRoleMapper,
   type Grant,
 } from "@amalgative/protocol";
 import { resolveGrant } from "@amalgative/protocol";
 import { loadConfig, type SelfHostedConfig } from "./config.ts";
 import { createAuthService } from "./auth.ts";
-import { createWebhookService } from "./webhooks.ts";
+import { createWebhookService, type ServerDomainEventListener } from "./webhooks.ts";
 import { formatPrometheusMetrics, logLine, runScheduledBackup } from "./ops.ts";
 import { resolveBootLicense, LicenseError, BUILD_POLICY, betaStatusLine } from "./license.ts";
 import { PACKAGED } from "./build.ts";
@@ -83,8 +84,17 @@ export interface ServerHandle {
   close(): Promise<void>;
 }
 
+export interface SelfHostedExtensions {
+  claimsMapper?: ClaimsRoleMapper;
+  onRoomEvent?: RoomDomainEventListener;
+  onServerEvent?: ServerDomainEventListener;
+}
+
 /** Build + start the server under Apache-2.0 (no license key required). */
-export async function startSelfHostedServer(config: SelfHostedConfig): Promise<ServerHandle> {
+export async function startSelfHostedServer(
+  config: SelfHostedConfig,
+  extensions?: SelfHostedExtensions,
+): Promise<ServerHandle> {
   const logFmt = config.logFormat ?? "text";
   const entitlement = resolveBootLicense(config);
   logLine(logFmt, "info", NAME, `${VERSION} (Apache-2.0 open source)`);
@@ -100,7 +110,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
 
   mkdirSync(config.dataDir, { recursive: true });
   const store = new SqliteStore(join(config.dataDir, "rooms.db"));
-  const webhooks = createWebhookService({ store, dev: config.dev });
+  const webhooks = createWebhookService({ store, dev: config.dev, onEvent: extensions?.onServerEvent });
   const metrics = { httpRequestsTotal: 0 };
   const manager = new RoomManager(store, {
     ...DEFAULT_MANAGER_CONFIG,
@@ -276,6 +286,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
     publicUrl: mailSettings.config.publicUrl,
     runtime,
     limiter: authLimiter,
+    claimsMapper: extensions?.claimsMapper,
   });
   logLine(logFmt, "info", NAME, `auth: ${auth.statusLine()}`);
   const handler = (req: IncomingMessage, res: ServerResponse) =>
@@ -322,6 +333,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
     onActivity: (room, clientId, kind, context) => {
       if (!planroomIdOfRoom(room)) huddles.onActivity(room, clientId, kind, context);
     },
+    onDomainEvent: extensions?.onRoomEvent,
   });
 
   await new Promise<void>((resolve) => httpServer.listen(config.port, config.host, resolve));

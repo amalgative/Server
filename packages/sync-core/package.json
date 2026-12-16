@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/sync-core",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "type": "module",
   "description": "Transport-agnostic LWW collaboration room engine for Amalgative.",
@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@amalgative/protocol": "0.2.4"
+    "@amalgative/protocol": "0.2.5"
   },
   "license": "Apache-2.0"
 }

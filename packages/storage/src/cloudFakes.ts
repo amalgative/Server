@@ -5,6 +5,8 @@
  * harness without standing up Postgres/Redis/MinIO. They recognize only the
  * query shapes CloudStore actually issues — not a general SQL engine.
  */
+import { createHash } from "node:crypto";
+import type { BlobMeta } from "./blobs.ts";
 import type { PgLike, RedisLike, S3Like } from "./cloud.ts";
 
 export class FakePg implements PgLike {
@@ -131,11 +133,25 @@ export class FakeRedis implements RedisLike {
 }
 
 export class FakeS3 implements S3Like {
-  private readonly objs = new Map<string, Uint8Array>();
-  async put(key: string, bytes: Uint8Array): Promise<void> {
-    this.objs.set(key, bytes);
+  private readonly objs = new Map<string, { bytes: Uint8Array; meta: BlobMeta }>();
+  async put(key: string, bytes: Uint8Array, opts?: { contentType?: string }): Promise<void> {
+    const copy = new Uint8Array(bytes);
+    const meta: BlobMeta = {
+      size: copy.byteLength,
+      etag: createHash("sha256").update(copy).digest("hex"),
+      ...(opts?.contentType ? { contentType: opts.contentType } : {}),
+    };
+    this.objs.set(key, { bytes: copy, meta });
   }
   async get(key: string): Promise<Uint8Array | null> {
-    return this.objs.get(key) ?? null;
+    const entry = this.objs.get(key);
+    return entry ? new Uint8Array(entry.bytes) : null;
+  }
+  async head(key: string): Promise<BlobMeta | null> {
+    const entry = this.objs.get(key);
+    return entry ? { ...entry.meta } : null;
+  }
+  async delete(key: string): Promise<boolean> {
+    return this.objs.delete(key);
   }
 }
