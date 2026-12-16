@@ -2,6 +2,12 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.7
+
+### Added
+- **Inline-to-disk blob migration (`tools/doctor.mjs offload-blobs` & `SqliteStore.offloadInlineBlobs`):** Added a safe migration command (`npm run doctor -- offload-blobs --data-dir ... --blob-dir ... [--dry-run]`) that moves legacy inline SQLite `blobs` rows into `AMED_BLOB_DIR` (`DiskBlobStore`) and runs `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;` to reclaim SQLite file size.
+- **Improved `doctor` CLI flags & storage visibility:** Added `--data-dir`, `--blob-dir`, `--out`, `--from`, and `--dry-run` flags alongside `blobs` / `blob_external` table counts and `blob_storage` reporting in `runDoctor`.
+
 ## 0.2.6
 
 ### Added

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { SqliteStore } from "@amalgative/storage";
-import { runBackup, runDoctor, runRestore } from "./doctor.mjs";
+import { runBackup, runDoctor, runOffloadBlobs, runRestore } from "./doctor.mjs";
 
 test("runDoctor reports integrity and row counts while redacting secrets", () => {
   const dataDir = mkdtempSync(join(tmpdir(), "amed-doctor-"));
@@ -63,5 +63,45 @@ test("runBackup and runRestore round-trip cleanly and reject corrupt backup file
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runOffloadBlobs migrates inline SQLite blobs to external DiskBlobStore and shrinks rooms.db", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "amed-offload-db-"));
+  const blobDir = mkdtempSync(join(tmpdir(), "amed-offload-blobs-"));
+  const dbPath = join(dataDir, "rooms.db");
+  const blobA = new Uint8Array(64 * 1024).fill(65);
+  const blobB = new Uint8Array(64 * 1024).fill(66);
+
+  try {
+    const legacy = new SqliteStore(dbPath);
+    await legacy.putBlob("pdf/a", blobA);
+    await legacy.putBlob("draft-asset/b", blobB);
+    assert.equal(legacy.blobStats().inlineCount, 2);
+    await legacy.close();
+
+    const dry = await runOffloadBlobs({ dataDir, blobDir, dryRun: true });
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.migratedCount, 2);
+    assert.equal(dry.remainingInlineCount, 2);
+
+    const done = await runOffloadBlobs({ dataDir, blobDir });
+    assert.equal(done.dryRun, false);
+    assert.equal(done.migratedCount, 2);
+    assert.equal(done.remainingInlineCount, 0);
+    assert.ok(done.afterDbBytes < done.beforeDbBytes, `expected vacuumed DB to shrink (${done.beforeDbBytes} -> ${done.afterDbBytes})`);
+
+    const reopened = new SqliteStore(dbPath, { blobDir });
+    try {
+      assert.equal(reopened.blobStats().inlineCount, 0);
+      assert.equal(reopened.blobStats().externalCount, 2);
+      assert.deepEqual(await reopened.getBlob("pdf/a"), blobA);
+      assert.deepEqual(await reopened.getBlob("draft-asset/b"), blobB);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(blobDir, { recursive: true, force: true });
   }
 });

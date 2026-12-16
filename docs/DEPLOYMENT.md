@@ -75,3 +75,11 @@ Verify and restore a snapshot safely (keeps a `.pre-restore-*` backup of the exi
 AMED_DATA_DIR=/var/lib/amalgative-server node tools/doctor.mjs restore /backups/amalgative-2026-12-15.sqlite
 # Restart the server
 ```
+
+Migrate existing inline SQLite blobs into `AMED_BLOB_DIR` and reclaim space via `VACUUM`:
+
+```bash
+# Stop the server first, preview with --dry-run, then offload
+node tools/doctor.mjs offload-blobs --data-dir /var/lib/amalgative-server --blob-dir /var/lib/amalgative-server/blobs --dry-run
+node tools/doctor.mjs offload-blobs --data-dir /var/lib/amalgative-server --blob-dir /var/lib/amalgative-server/blobs
+```

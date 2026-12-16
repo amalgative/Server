@@ -2,18 +2,30 @@
  * Amalgative Server Operations CLI (`tools/doctor.mjs`).
  *
  * Commands:
- *   node tools/doctor.mjs [check]              # verify Node version, env (redacted), and SQLite integrity
- *   node tools/doctor.mjs backup <out.sqlite>  # write a consistent hot snapshot via SQLite VACUUM INTO
- *   node tools/doctor.mjs restore <in.sqlite>  # integrity-check <in.sqlite>, archive old DB, restore cleanly
+ *   node tools/doctor.mjs [check]                       # verify Node version, env (redacted), and SQLite integrity
+ *   node tools/doctor.mjs backup <out.sqlite>           # write a consistent hot snapshot via SQLite VACUUM INTO
+ *   node tools/doctor.mjs restore <in.sqlite>           # integrity-check <in.sqlite>, archive old DB, restore cleanly
+ *   node tools/doctor.mjs offload-blobs <blobDir>       # move inline SQLite blobs into AMED_BLOB_DIR and VACUUM
  */
 
 import { DatabaseSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SqliteStore } from "@amalgative/storage";
 import { parseMailSettings, mailStatusLine } from "../apps/self-hosted/src/mail.ts";
 
-const TABLE_LIST = ["rooms", "huddles", "planrooms", "draft_spaces", "auth_sessions", "audit_log", "webhooks"];
+const TABLE_LIST = [
+  "rooms",
+  "huddles",
+  "planrooms",
+  "draft_spaces",
+  "blobs",
+  "blob_external",
+  "auth_sessions",
+  "audit_log",
+  "webhooks",
+];
 
 export function runDoctor({ dataDir, env = process.env } = {}) {
   const dir = resolve(dataDir || env.AMED_DATA_DIR || "./data");
@@ -42,6 +54,13 @@ export function runDoctor({ dataDir, env = process.env } = {}) {
     name: "admin_token",
     ok: true,
     detail: env.AMED_ADMIN_TOKEN ? "configured ([redacted])" : "unset (/admin mutations disabled)",
+  });
+
+  const configuredBlobDir = (env.AMED_BLOB_DIR || "").trim();
+  checks.push({
+    name: "blob_storage",
+    ok: true,
+    detail: configuredBlobDir ? `external (${resolve(configuredBlobDir)})` : "sqlite inline (rooms.db)",
   });
 
   const dbExists = existsSync(dbPath);
@@ -147,13 +166,85 @@ export function runRestore({ dataDir, fromPath }) {
   return { dbPath, archivedPrevious, bytes: statSync(dbPath).size };
 }
 
+export async function runOffloadBlobs({
+  dataDir,
+  blobDir,
+  dryRun = false,
+  vacuum = true,
+  env = process.env,
+} = {}) {
+  const dir = resolve(dataDir || env.AMED_DATA_DIR || "./data");
+  const rawBlobDir = (blobDir || env.AMED_BLOB_DIR || "").trim();
+  if (!rawBlobDir) {
+    throw new Error("Target blob directory required (--blob-dir <dir> or AMED_BLOB_DIR)");
+  }
+  const resolvedBlobDir = resolve(rawBlobDir);
+  const dbPath = join(dir, "rooms.db");
+  if (!existsSync(dbPath)) {
+    throw new Error(`Database not found at ${dbPath}`);
+  }
+
+  const beforeDbBytes = statSync(dbPath).size;
+  const store = new SqliteStore(dbPath, { blobDir: resolvedBlobDir });
+  let result;
+  try {
+    result = store.offloadInlineBlobs({ dryRun, vacuum });
+  } finally {
+    await store.close();
+  }
+  const afterDbBytes = statSync(dbPath).size;
+  return {
+    dbPath,
+    blobDir: resolvedBlobDir,
+    beforeDbBytes,
+    afterDbBytes,
+    ...result,
+  };
+}
+
+function parseDoctorArgs(argv) {
+  let cmd = "check";
+  const flags = { dryRun: false };
+  const positionals = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--dry-run") {
+      flags.dryRun = true;
+    } else if (a.startsWith("--data-dir=")) {
+      flags.dataDir = a.slice("--data-dir=".length);
+    } else if (a === "--data-dir" && argv[i + 1]) {
+      flags.dataDir = argv[++i];
+    } else if (a.startsWith("--blob-dir=")) {
+      flags.blobDir = a.slice("--blob-dir=".length);
+    } else if (a === "--blob-dir" && argv[i + 1]) {
+      flags.blobDir = argv[++i];
+    } else if (a.startsWith("--out=")) {
+      flags.out = a.slice("--out=".length);
+    } else if (a === "--out" && argv[i + 1]) {
+      flags.out = argv[++i];
+    } else if (a.startsWith("--from=")) {
+      flags.from = a.slice("--from=".length);
+    } else if (a === "--from" && argv[i + 1]) {
+      flags.from = argv[++i];
+    } else if (!a.startsWith("--")) {
+      positionals.push(a);
+    } else {
+      throw new Error(`Unknown flag "${a}"`);
+    }
+  }
+
+  if (positionals.length > 0) cmd = positionals.shift();
+  return { cmd, flags, positionals };
+}
+
 const invokedDirectly =
   process.argv[1] !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
 
 if (invokedDirectly) {
-  const cmd = process.argv[2] || "check";
-  const dataDir = process.env.AMED_DATA_DIR || "./data";
   try {
+    const { cmd, flags, positionals } = parseDoctorArgs(process.argv.slice(2));
+    const dataDir = flags.dataDir || process.env.AMED_DATA_DIR || "./data";
     if (cmd === "check") {
       const r = runDoctor({ dataDir, env: process.env });
       for (const c of r.checks) {
@@ -164,17 +255,27 @@ if (invokedDirectly) {
       }
       process.exit(r.ok ? 0 : 1);
     } else if (cmd === "backup") {
-      const outPath = process.argv[3];
-      if (!outPath) throw new Error("Usage: node tools/doctor.mjs backup <out.sqlite>");
+      const outPath = flags.out || positionals[0];
+      if (!outPath) throw new Error("Usage: node tools/doctor.mjs backup <out.sqlite> [--data-dir <dir>]");
       const r = runBackup({ dataDir, outPath });
       console.log(`Backup written: ${r.outPath} (${r.bytes} bytes)`);
     } else if (cmd === "restore") {
-      const fromPath = process.argv[3];
-      if (!fromPath) throw new Error("Usage: node tools/doctor.mjs restore <in.sqlite>");
+      const fromPath = flags.from || positionals[0];
+      if (!fromPath) throw new Error("Usage: node tools/doctor.mjs restore <in.sqlite> [--data-dir <dir>]");
       const r = runRestore({ dataDir, fromPath });
       console.log(`Restored ${r.dbPath} (${r.bytes} bytes)${r.archivedPrevious ? ` — previous DB saved at ${r.archivedPrevious}` : ""}`);
+    } else if (cmd === "offload-blobs") {
+      const blobDir = flags.blobDir || positionals[0] || process.env.AMED_BLOB_DIR;
+      const r = await runOffloadBlobs({ dataDir, blobDir, dryRun: flags.dryRun });
+      if (r.dryRun) {
+        console.log(`DRY RUN: ${r.migratedCount} inline blob(s) (${r.migratedBytes} bytes) would move to ${r.blobDir}`);
+      } else {
+        console.log(
+          `Offloaded ${r.migratedCount} inline blob(s) (${r.migratedBytes} bytes) to ${r.blobDir}; rooms.db ${r.beforeDbBytes} -> ${r.afterDbBytes} bytes`,
+        );
+      }
     } else {
-      throw new Error(`Unknown command "${cmd}". Expected check | backup | restore.`);
+      throw new Error(`Unknown command "${cmd}". Expected check | backup | restore | offload-blobs.`);
     }
   } catch (e) {
     console.error(`ERROR: ${e instanceof Error ? e.message : String(e)}`);

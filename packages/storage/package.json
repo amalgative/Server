@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/storage",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "type": "module",
   "description": "Pluggable room persistence (memory | sqlite | cloud) for Amalgative servers.",
@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@amalgative/protocol": "0.2.6"
+    "@amalgative/protocol": "0.2.7"
   },
   "license": "Apache-2.0"
 }

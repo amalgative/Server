@@ -786,6 +786,55 @@ export class SqliteStore
     };
   }
 
+  offloadInlineBlobs(opts?: { dryRun?: boolean; vacuum?: boolean }): {
+    migratedCount: number;
+    migratedBytes: number;
+    remainingInlineCount: number;
+    dryRun: boolean;
+  } {
+    if (!this.diskBlobs) {
+      throw new Error("offloadInlineBlobs requires SqliteStore to be opened with blobDir");
+    }
+    const rows = this.db
+      .prepare("SELECT key, bytes FROM blobs ORDER BY key")
+      .all() as { key: string; bytes: Uint8Array }[];
+    const totalBytes = rows.reduce((sum, r) => sum + r.bytes.byteLength, 0);
+    if (opts?.dryRun) {
+      return {
+        migratedCount: rows.length,
+        migratedBytes: totalBytes,
+        remainingInlineCount: rows.length,
+        dryRun: true,
+      };
+    }
+
+    if (rows.length > 0) {
+      const disk = this.diskBlobs;
+      this.inTransaction(() => {
+        const upsert = this.db.prepare(
+          "INSERT INTO blob_external (key, size, sha256) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256",
+        );
+        const del = this.db.prepare("DELETE FROM blobs WHERE key = ?");
+        for (const r of rows) {
+          const sha256 = createHash("sha256").update(r.bytes).digest("hex");
+          disk.putSync(r.key, r.bytes);
+          upsert.run(r.key, r.bytes.byteLength, sha256);
+          del.run(r.key);
+        }
+      });
+      if (opts?.vacuum !== false) {
+        this.db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+      }
+    }
+
+    return {
+      migratedCount: rows.length,
+      migratedBytes: totalBytes,
+      remainingInlineCount: this.blobStats().inlineCount,
+      dryRun: false,
+    };
+  }
+
   async putBlob(key: string, bytes: Uint8Array): Promise<void> {
     this.writeBlobSync(key, bytes);
   }
