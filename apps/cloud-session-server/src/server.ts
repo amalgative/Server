@@ -98,8 +98,12 @@ export async function startSessionServer(
      * a ticket minted before identities existed, or a reader the workspace has not
      * named. All four are "sees nothing", never "sees everything".
      */
-    const grant = permissions && c.identity ? await sheetGrantFor(permissions, c.tenantId, c.identity) : null;
-    const withGrant = <T extends object>(auth: T): T => (grant ? { ...auth, grant } : auth);
+    const grant = permissions && c.identity ? await sheetGrantFor(permissions, c.tenantId, c.identity, ref.room) : null;
+    const withGrant = <T extends object>(auth: T): T => ({
+      ...auth,
+      ...(c.identity ? { identity: c.identity } : {}),
+      ...(grant ? { grant } : {}),
+    });
 
     if (!metersASeat(c.role)) {
       return withGrant({ ok: true, role: c.role });
@@ -114,10 +118,12 @@ export async function startSessionServer(
   };
 
   /** This reader's grant in this tenant's workspace, or null for none. */
-  async function sheetGrantFor(store: PermissionStore, tenantId: string, identity: string) {
+  async function sheetGrantFor(store: PermissionStore, tenantId: string, identity: string, roomId: string) {
     const model = await store.loadPermissions(tenantId);
     if (!model) return null;
-    return resolveGrant({ model, path: { workspace: tenantId }, reader: { id: identity } });
+    const room = await manager.get(roomId);
+    const state = room.sheetStateForHost(tenantId);
+    return resolveGrant({ model, path: { workspace: tenantId }, reader: { id: identity }, sheet: state });
   }
 
   const httpServer = createServer((req, res) => {

@@ -396,10 +396,46 @@
       <div class="card" id="diagnosticsCard">
         <div class="card-head">
           <h2>Storage, Endpoints &amp; Web PKI Relay</h2>
-          <button class="ghost sm" id="backupBtn" data-act="download-backup">Download SQLite backup</button>
+          <div class="row" style="gap:6px">
+            <button class="ghost sm" id="updateCheckBtn" data-act="check-update">Check for updates</button>
+            <button class="ghost sm" id="backupBtn" data-act="download-backup">Download SQLite backup</button>
+          </div>
         </div>
         <dl class="kv" id="diagKv"></dl>
+        <p class="msg" id="updateCheckMsg" role="status"></p>
         <p class="msg" id="backupMsg" role="status"></p>
+      </div>
+
+      <div class="card" id="webhooksCard">
+        <div class="card-head">
+          <h2>Outbound Webhooks <span class="count" id="webhooksCount"></span></h2>
+        </div>
+        <p class="lede muted">Receive HMAC-SHA256 signed JSON event deliveries (<code>X-Amalgative-Signature-256</code>) for finished Huddles, Plan Room check-ins/deletes, Draft Spaces, and security revocations.</p>
+        <div class="once hidden" id="webhookOnce" role="status"></div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Endpoint</th><th>Events</th><th>Last delivery</th><th></th></tr></thead>
+          <tbody id="webhooksBody"></tbody>
+        </table></div>
+        <p class="muted" id="webhooksEmpty">No webhooks configured.</p>
+        <div class="row" style="margin-top:14px">
+          <input id="webhookUrl" type="url" placeholder="https://hooks.firm.example/amalgative" style="flex:1;min-width:220px" autocomplete="off" />
+          <input id="webhookEvents" placeholder="events (comma-separated, default *)" style="min-width:200px" autocomplete="off" />
+          <button id="addWebhookBtn" data-act="add-webhook">Add webhook</button>
+        </div>
+        <p class="msg" id="webhooksMsg" role="status"></p>
+      </div>
+
+      <div class="card" id="auditCard">
+        <div class="card-head">
+          <h2>Audit Log <span class="count" id="auditCount"></span></h2>
+          <input class="search" id="auditFilter" data-filter="audit" placeholder="Filter by action, actor, or target…" autocomplete="off" />
+        </div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+          <tbody id="auditBody"></tbody>
+        </table></div>
+        <p class="muted" id="auditEmpty">No audit events recorded yet.</p>
+        <p class="msg" id="auditMsg" role="status"></p>
       </div>
     </section>
   </div>
@@ -516,7 +552,7 @@
     $("consoleRoot").classList.remove("hidden");
     $("disconnectBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit();
 
     renderStatusBar(s);
     renderRoomsAndMembers(s);
@@ -578,8 +614,11 @@
       ? `<span class="pill ok">Enabled</span> <code>${esc(pkiBase)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(pkiBase)}">Copy relay URL</button> <span class="muted">(CORS: <code>${esc(pki.origin)}</code>)</span>`
       : `<span class="pill warn">Disabled</span> <span class="muted">Set <code>AMED_PKI_RELAY=1</code> to relay Redline Web OCSP/CRL/AIA/TSA requests.</span>`;
 
+    const warnHtml = st.storageWarning
+      ? ` <span class="pill warn">Over ${esc(st.storageWarnMb)} MB threshold</span>`
+      : "";
     $("diagKv").innerHTML = `
-      <dt>Data directory</dt><dd><code>${esc(st.dataDir)}</code> (${esc(fmtBytes(st.totalBytes))} total)</dd>
+      <dt>Data directory</dt><dd><code>${esc(st.dataDir)}</code> (${esc(fmtBytes(st.totalBytes))} total)${warnHtml}</dd>
       <dt>SQLite database</dt><dd><code>rooms.db</code> (${esc(fmtBytes(st.dbBytes))})</dd>
       <dt>Started</dt><dd>${when(s.startedAt)}</dd>
       <dt>Reachable URLs</dt><dd>${allUrls.map((u) => `<div style="margin-bottom:4px"><code>${esc(u)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(u)}">Copy</button></div>`).join("") || "—"}</dd>
@@ -662,7 +701,7 @@
     el.className = "msg" + (kind ? " " + kind : "");
   }
 
-  const lists = { huddles: [], planrooms: [], draftSpaces: [], hosts: [], links: [], ownerTokens: [], chatRooms: [], authSessions: [], authConfig: null, permissions: null };
+  const lists = { huddles: [], planrooms: [], draftSpaces: [], hosts: [], links: [], ownerTokens: [], chatRooms: [], authSessions: [], authConfig: null, webhooks: [], audit: [], permissions: null };
   let lastMail = null;
   const rendered = {};
 
@@ -1233,6 +1272,115 @@
     loadAuthSessions();
   }
 
+  async function loadWebhooks() {
+    const r = await call("/admin/webhooks");
+    if (!r.ok) return say("webhooksMsg", refusal(r, "loading webhooks"), "err");
+    lists.webhooks = Array.isArray(r.body && r.body.webhooks) ? r.body.webhooks : [];
+    renderWebhooks();
+  }
+
+  function renderWebhooks() {
+    renderIf("webhooks", lists.webhooks, () => {
+      $("webhooksCount").textContent = lists.webhooks.length ? `(${lists.webhooks.length})` : "";
+      $("webhooksEmpty").style.display = lists.webhooks.length ? "none" : "block";
+      $("webhooksBody").innerHTML = lists.webhooks.map((w) => {
+        const last = w.lastDeliveryAt
+          ? `${when(w.lastDeliveryAt)} · ${w.lastStatus ? `HTTP ${w.lastStatus}` : esc(w.lastError || "failed")}`
+          : '<span class="muted">Never</span>';
+        return `<tr>
+          <td><code>${esc(w.url)}</code><span class="sub"><code>${esc(w.id)}</code></span></td>
+          <td>${(w.events || []).map((ev) => `<span class="pill">${esc(ev)}</span>`).join(" ")}</td>
+          <td>${last}</td>
+          <td class="actions">
+            <button class="ghost" data-act="test-webhook" data-id="${esc(w.id)}">Test</button>
+            <button class="danger" data-act="delete-webhook" data-id="${esc(w.id)}">Delete</button>
+          </td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function addWebhook(btn) {
+    const url = $("webhookUrl").value.trim();
+    const rawEvents = $("webhookEvents").value.trim();
+    if (!url) return say("webhooksMsg", "Enter the target webhook URL first.", "err");
+    const events = rawEvents ? rawEvents.split(",").map((s) => s.trim()).filter(Boolean) : ["*"];
+    btn.disabled = true;
+    const r = await call("/admin/webhooks", { method: "POST", body: JSON.stringify({ url, events }) });
+    btn.disabled = false;
+    if (!r.ok) return say("webhooksMsg", refusal(r, "adding webhook"), "err");
+    $("webhookUrl").value = "";
+    $("webhookEvents").value = "";
+    say("webhooksMsg", "");
+    showOnce("webhookOnce", `Webhook signing secret for <code>${esc(r.body.webhook.id)}</code>`, r.body.secret, `
+      <p><b>Shown once.</b> Verify requests using HMAC-SHA256 in the <code>X-Amalgative-Signature-256</code> header (<code>sha256=...</code>).</p>`);
+    loadWebhooks();
+  }
+
+  async function testWebhook(btn, id) {
+    btn.disabled = true;
+    const r = await call("/admin/webhooks/test", { method: "POST", body: JSON.stringify({ id }) });
+    btn.disabled = false;
+    if (!r.ok) return say("webhooksMsg", refusal(r, "testing webhook"), "err");
+    say("webhooksMsg", `Webhook test delivered (HTTP ${r.body.status}).`, "ok");
+    loadWebhooks();
+  }
+
+  async function deleteWebhook(btn, id) {
+    const yes = await confirmStep({
+      title: `Delete webhook ${id}?`,
+      body: `<p>Stop delivering signed events to this endpoint immediately.</p>`,
+      ok: "Delete webhook", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/webhooks/delete", { method: "POST", body: JSON.stringify({ id }) });
+    btn.disabled = false;
+    if (!r.ok) return say("webhooksMsg", refusal(r, "deleting webhook"), "err");
+    say("webhooksMsg", `Deleted webhook ${id}.`, "ok");
+    loadWebhooks();
+  }
+
+  async function loadAudit() {
+    const r = await call("/admin/audit");
+    if (!r.ok) return say("auditMsg", refusal(r, "loading audit log"), "err");
+    lists.audit = Array.isArray(r.body && r.body.entries) ? r.body.entries : [];
+    renderAudit();
+  }
+
+  function renderAudit() {
+    const q = ($("auditFilter").value || "").trim().toLowerCase();
+    renderIf("audit", [lists.audit, q], () => {
+      const shown = lists.audit.filter((e) =>
+        !q || e.action.toLowerCase().includes(q) || e.actor.toLowerCase().includes(q) || e.target.toLowerCase().includes(q) || (e.detail || "").toLowerCase().includes(q));
+      $("auditCount").textContent = lists.audit.length ? `(${lists.audit.length})` : "";
+      $("auditEmpty").style.display = shown.length ? "none" : "block";
+      $("auditEmpty").textContent = shown.length ? "" : (lists.audit.length ? "No matching audit entries." : "No audit events recorded yet.");
+      $("auditBody").innerHTML = shown.map((e) => `<tr>
+        <td>${when(e.at)}</td>
+        <td><code>${esc(e.actor)}</code></td>
+        <td><span class="pill">${esc(e.action)}</span></td>
+        <td><code>${esc(e.target)}</code></td>
+        <td class="muted">${esc(e.detail || "—")}</td>
+      </tr>`).join("");
+    });
+  }
+
+  async function checkUpdate(btn) {
+    btn.disabled = true;
+    say("updateCheckMsg", "Checking latest release on GitHub…");
+    const r = await call("/admin/update-check");
+    btn.disabled = false;
+    if (!r.ok || !r.body || !r.body.ok) {
+      const err = (r.body && r.body.error) || refusal(r, "checking for updates");
+      return say("updateCheckMsg", `Update check unavailable: ${err}`, "err");
+    }
+    if (r.body.updateAvailable) {
+      return say("updateCheckMsg", `Update available: v${r.body.latestVersion} (running v${r.body.currentVersion}).`, "ok");
+    }
+    return say("updateCheckMsg", `Up to date (v${r.body.currentVersion}).`, "ok");
+  }
+
   async function downloadBackup(btn) {
     btn.disabled = true;
     say("backupMsg", "Creating SQLite snapshot…");
@@ -1357,6 +1505,10 @@
       case "export-chat": return void exportChat(btn, id);
       case "clear-chat": return void clearChat(btn, id);
       case "revoke-auth-session": return void revokeAuthSession(btn, id);
+      case "add-webhook": return void addWebhook(btn);
+      case "test-webhook": return void testWebhook(btn, id);
+      case "delete-webhook": return void deleteWebhook(btn, id);
+      case "check-update": return void checkUpdate(btn);
       case "download-backup": return void downloadBackup(btn);
       case "mail-test": return void mailTest(btn);
       case "copy-once": return void copyOnce(btn.closest(".once"), btn);
@@ -1377,6 +1529,7 @@
     else if (f === "links") renderLinks();
     else if (f === "chat") renderChatRooms();
     else if (f === "authsessions") renderAuthSessions();
+    else if (f === "audit") renderAudit();
     else if ((f === "rooms" || f === "members") && lastState) renderRoomsAndMembers(lastState);
   });
   $("tokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });

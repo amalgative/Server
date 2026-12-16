@@ -80,6 +80,18 @@ export interface SelfHostedConfig {
   oidcScopes?: string;
   /** `AMED_OIDC_REDIRECT_ORIGINS` — approved browser/app origins for OIDC completion redirects. */
   oidcAllowedRedirectOrigins?: string[];
+  /** `AMED_METRICS=1` — enable Prometheus `/metrics` endpoint. */
+  metricsEnabled?: boolean;
+  /** `AMED_METRICS_PUBLIC=1` — serve `/metrics` without `AMED_ADMIN_TOKEN` (default requires admin token). */
+  metricsPublic?: boolean;
+  /** `AMED_LOG_FORMAT=json` — emit structured single-line JSON logs (default `"text"`). */
+  logFormat?: "text" | "json";
+  /** `AMED_BACKUP_INTERVAL_HOURS` — automatic SQLite hot-backup interval (0 = disabled). */
+  backupIntervalHours?: number;
+  /** `AMED_BACKUP_KEEP` — maximum rotated automatic backup files to retain (default 7). */
+  backupKeep?: number;
+  /** `AMED_STORAGE_WARN_MB` — surface warning in `/admin/state` when dataDir reaches this size (0 = disabled). */
+  storageWarnMb?: number;
 }
 
 function num(v: string | undefined, dflt: number): number {
@@ -133,5 +145,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     oidcClientSecret: env.AMED_OIDC_CLIENT_SECRET ?? "",
     oidcScopes: (env.AMED_OIDC_SCOPES ?? "openid email profile").trim(),
     oidcAllowedRedirectOrigins: csvList(env.AMED_OIDC_REDIRECT_ORIGINS),
+    metricsEnabled: env.AMED_METRICS === "1",
+    metricsPublic: env.AMED_METRICS_PUBLIC === "1",
+    logFormat: (env.AMED_LOG_FORMAT ?? "").trim().toLowerCase() === "json" ? "json" : "text",
+    backupIntervalHours: num(env.AMED_BACKUP_INTERVAL_HOURS, 0),
+    backupKeep: num(env.AMED_BACKUP_KEEP, 7),
+    storageWarnMb: num(env.AMED_STORAGE_WARN_MB, 0),
   };
 }

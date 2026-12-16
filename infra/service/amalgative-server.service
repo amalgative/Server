@@ -1,0 +1,27 @@
+# Systemd unit file for Amalgative Server (Linux)
+# Copy to /etc/systemd/system/amalgative-server.service, edit EnvironmentFile / paths, then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now amalgative-server
+
+[Unit]
+Description=Amalgative Server (Self-Hosted Collaboration Backend)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=amalgative
+Group=amalgative
+WorkingDirectory=/opt/amalgative-server
+EnvironmentFile=/etc/amalgative-server/server.env
+ExecStart=/usr/bin/node /opt/amalgative-server/apps/self-hosted/src/server.ts
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/amalgative-server
+
+[Install]
+WantedBy=multi-user.target

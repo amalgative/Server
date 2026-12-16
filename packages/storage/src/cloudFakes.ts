@@ -10,9 +10,12 @@ import type { PgLike, RedisLike, S3Like } from "./cloud.ts";
 export class FakePg implements PgLike {
   private readonly rooms = new Map<string, unknown>();
   private readonly permissions = new Map<string, string>();
+  private readonly sheetHistory = new Map<string, { id: string; roomId: string; sheetId: string; entry: string; at: number }>();
+  private readonly roomChat = new Map<string, { id: string; roomId: string; message: string; at: number }>();
+
   async query<T = unknown>(sql: string, params: unknown[] = []): Promise<{ rows: T[] }> {
     const s = sql.trim();
-    if (s.startsWith("CREATE TABLE")) return { rows: [] };
+    if (s.startsWith("CREATE TABLE") || s.startsWith("CREATE INDEX")) return { rows: [] };
     if (s.startsWith("SELECT snapshot")) {
       const snap = this.rooms.get(String(params[0]));
       return { rows: snap ? ([{ snapshot: snap }] as T[]) : [] };
@@ -31,6 +34,71 @@ export class FakePg implements PgLike {
     }
     if (s.startsWith("INSERT INTO workspace_permissions")) {
       this.permissions.set(String(params[0]), String(params[1]));
+      return { rows: [] };
+    }
+    if (s.startsWith("INSERT INTO sheet_history")) {
+      const id = String(params[0]);
+      if (!this.sheetHistory.has(id)) {
+        this.sheetHistory.set(id, {
+          id,
+          roomId: String(params[1]),
+          sheetId: String(params[2]),
+          entry: String(params[3]),
+          at: Number(params[4]),
+        });
+      }
+      return { rows: [] };
+    }
+    if (s.startsWith("SELECT COUNT(*) AS n FROM sheet_history")) {
+      const roomId = String(params[0]);
+      const sheetId = params.length > 1 ? String(params[1]) : null;
+      const n = [...this.sheetHistory.values()].filter((r) => r.roomId === roomId && (sheetId === null || r.sheetId === sheetId)).length;
+      return { rows: [{ n }] as T[] };
+    }
+    if (s.startsWith("SELECT entry FROM sheet_history")) {
+      const roomId = String(params[0]);
+      let idx = 1;
+      const hasSheet = s.includes("sheet_id = $");
+      const sheetId = hasSheet ? String(params[idx++]) : null;
+      const hasBefore = s.includes("at < $");
+      const before = hasBefore ? Number(params[idx++]) : null;
+      const limit = Number(params[idx]!);
+      const list = [...this.sheetHistory.values()]
+        .filter((r) => r.roomId === roomId && (sheetId === null || r.sheetId === sheetId) && (before === null || r.at < before))
+        .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .slice(0, limit)
+        .map((r) => ({ entry: r.entry }));
+      return { rows: list as T[] };
+    }
+    if (s.startsWith("INSERT INTO room_chat")) {
+      const id = String(params[0]);
+      if (!this.roomChat.has(id)) {
+        this.roomChat.set(id, {
+          id,
+          roomId: String(params[1]),
+          message: String(params[2]),
+          at: Number(params[3]),
+        });
+      }
+      return { rows: [] };
+    }
+    if (s.startsWith("SELECT message FROM room_chat")) {
+      const roomId = String(params[0]);
+      const hasBefore = s.includes("at < $");
+      const before = hasBefore ? Number(params[1]) : null;
+      const limit = Number(params[hasBefore ? 2 : 1]!);
+      const list = [...this.roomChat.values()]
+        .filter((r) => r.roomId === roomId && (before === null || r.at < before))
+        .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .slice(0, limit)
+        .map((r) => ({ message: r.message }));
+      return { rows: list as T[] };
+    }
+    if (s.startsWith("DELETE FROM room_chat")) {
+      const roomId = String(params[0]);
+      for (const [k, v] of this.roomChat) {
+        if (v.roomId === roomId) this.roomChat.delete(k);
+      }
       return { rows: [] };
     }
     return { rows: [] };

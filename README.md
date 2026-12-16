@@ -59,9 +59,9 @@ docker compose -f apps/self-hosted/docker-compose.yml logs
 
 On first start, `/data/server.env` is created inside the `amed-data` volume with a generated `AMED_ADMIN_TOKEN` and `AMED_HOST_CODE`. A standalone Dockerfile is at `apps/self-hosted/Dockerfile`, and the multi-node topology is at `infra/docker/Dockerfile` + `infra/docker/docker-compose.cloud.yml`.
 
-## HTTPS Reverse Proxy
+## HTTPS Reverse Proxy & Service Wrappers
 
-For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see the turnkey templates in `infra/proxy/` (`Caddyfile` with automatic Let's Encrypt, `nginx.conf`, and Tailscale Serve instructions).
+For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see the turnkey templates in `infra/proxy/` (`Caddyfile` with automatic Let's Encrypt, `nginx.conf`, and Tailscale Serve instructions). For Linux `systemd`, macOS `launchd`, and Windows background services, see `infra/service/`.
 
 ## Optional Identity (Email OTP & OIDC SSO)
 
@@ -81,6 +81,7 @@ apps/
   cloud-control-plane   multi-node room routing, tickets, operator console
   cloud-session-server  stateless WebSocket session worker
 docs/
+  API.md
   CLIENT_INTEGRATION.md
   HUDDLE.md
   IDENTITY.md

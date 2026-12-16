@@ -95,6 +95,29 @@ import type { PermissionStore } from "./permissions.ts";
 import { artifactIsIntact, type PublishedArtifactStore, type PublishedLinkStore } from "./publishedLinks.ts";
 import { DEFAULT_HISTORY_PAGE, type SheetHistoryStore } from "./sheetHistory.ts";
 
+/** Durable admin & collaboration audit log row. */
+export interface AuditEntry {
+  id: number;
+  at: number;
+  actor: string;
+  action: string;
+  target: string;
+  detail: string;
+}
+
+/** Configured outbound HMAC-SHA256 event webhook (`secret` omitted at HTTP list routes). */
+export interface WebhookRecord {
+  id: string;
+  url: string;
+  secret: string;
+  events: string[];
+  enabled: boolean;
+  createdAt: number;
+  lastDeliveryAt: number | null;
+  lastStatus: number | null;
+  lastError: string | null;
+}
+
 /** Persisted auth challenge (email magic-link / OTP). Secrets are stored hashed only. */
 export interface AuthChallengeRow {
   id: string;
@@ -577,6 +600,26 @@ export class SqliteStore
         consumed_at   INTEGER
       );
       CREATE INDEX IF NOT EXISTS auth_challenges_email ON auth_challenges (email, created_at);
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id     INTEGER PRIMARY KEY AUTOINCREMENT,
+        at     INTEGER NOT NULL,
+        actor  TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_log_at ON audit_log (at DESC);
+      CREATE TABLE IF NOT EXISTS webhooks (
+        id               TEXT PRIMARY KEY,
+        url              TEXT NOT NULL,
+        secret           TEXT NOT NULL,
+        events           TEXT NOT NULL,
+        enabled          INTEGER NOT NULL DEFAULT 1,
+        created_at       INTEGER NOT NULL,
+        last_delivery_at INTEGER,
+        last_status      INTEGER,
+        last_error       TEXT
+      );
     `);
     /* ⚠ A database created by an earlier build of this branch has `huddles` without the
        column; CREATE IF NOT EXISTS does not add it. Idempotent: checked, then added once. */
@@ -2158,9 +2201,131 @@ export class SqliteStore
     return Number(res.changes ?? 0);
   }
 
+  // ── Durable Audit Log & Outbound Webhooks ─────────────────────────────────
+  appendAudit(entry: { at: number; actor: string; action: string; target: string; detail?: string }): number {
+    const res = this.db
+      .prepare("INSERT INTO audit_log (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)")
+      .run(entry.at, entry.actor, entry.action, entry.target, entry.detail ?? "");
+    const id = Number(res.lastInsertRowid);
+    if (id > 10_000 && id % 50 === 0) {
+      this.db.prepare("DELETE FROM audit_log WHERE id <= ?").run(id - 10_000);
+    }
+    return id;
+  }
+
+  listAudit(opts: { limit?: number; action?: string; beforeId?: number } = {}): AuditEntry[] {
+    const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (opts.action) {
+      where.push("action = ?");
+      params.push(opts.action);
+    }
+    if (typeof opts.beforeId === "number" && Number.isFinite(opts.beforeId)) {
+      where.push("id < ?");
+      params.push(opts.beforeId);
+    }
+    const sql = `SELECT id, at, actor, action, target, detail FROM audit_log ${
+      where.length ? `WHERE ${where.join(" AND ")}` : ""
+    } ORDER BY id DESC LIMIT ?`;
+    params.push(limit);
+    const rows = this.db.prepare(sql).all(...params) as Array<{
+      id: number;
+      at: number;
+      actor: string;
+      action: string;
+      target: string;
+      detail: string;
+    }>;
+    return rows;
+  }
+
+  createWebhook(row: WebhookRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO webhooks (id, url, secret, events, enabled, created_at, last_delivery_at, last_status, last_error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.id,
+        row.url,
+        row.secret,
+        JSON.stringify(row.events),
+        row.enabled ? 1 : 0,
+        row.createdAt,
+        row.lastDeliveryAt,
+        row.lastStatus,
+        row.lastError,
+      );
+  }
+
+  getWebhook(id: string): WebhookRecord | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, url, secret, events, enabled, created_at, last_delivery_at, last_status, last_error
+         FROM webhooks WHERE id = ?`,
+      )
+      .get(id) as WebhookDbRow | undefined;
+    return r ? webhookFromRow(r) : null;
+  }
+
+  listWebhooks(): WebhookRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, url, secret, events, enabled, created_at, last_delivery_at, last_status, last_error
+         FROM webhooks ORDER BY created_at DESC`,
+      )
+      .all() as WebhookDbRow[];
+    return rows.map(webhookFromRow);
+  }
+
+  deleteWebhook(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM webhooks WHERE id = ?").run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  recordWebhookDelivery(id: string, res: { at: number; status: number | null; error: string | null }): void {
+    this.db
+      .prepare("UPDATE webhooks SET last_delivery_at = ?, last_status = ?, last_error = ? WHERE id = ?")
+      .run(res.at, res.status, res.error, id);
+  }
+
   async close(): Promise<void> {
     this.db.close();
   }
+}
+
+type WebhookDbRow = {
+  id: string;
+  url: string;
+  secret: string;
+  events: string;
+  enabled: number;
+  created_at: number;
+  last_delivery_at: number | null;
+  last_status: number | null;
+  last_error: string | null;
+};
+
+function webhookFromRow(r: WebhookDbRow): WebhookRecord {
+  let events: string[] = [];
+  try {
+    const parsed = JSON.parse(r.events);
+    if (Array.isArray(parsed)) events = parsed.filter((x): x is string => typeof x === "string");
+  } catch {
+    events = [];
+  }
+  return {
+    id: r.id,
+    url: r.url,
+    secret: r.secret,
+    events,
+    enabled: r.enabled !== 0,
+    createdAt: r.created_at,
+    lastDeliveryAt: r.last_delivery_at,
+    lastStatus: r.last_status,
+    lastError: r.last_error,
+  };
 }
 
 type AuthChallengeDbRow = {

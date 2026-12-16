@@ -15,10 +15,11 @@
  * The in-memory fakes in ./cloudFakes.ts implement these same interfaces so the
  * docker-compose smoke test can run the exact code path without real infra.
  */
-import type { MarkupOp, RoomSnapshot } from "@amalgative/protocol";
+import { HistoryEntrySchema, type ChatMessage, type HistoryEntry, type MarkupOp, type RoomSnapshot, type WorkspacePermissions } from "@amalgative/protocol";
 import type { RoomStore } from "./store.ts";
 import { PgPermissionStore, type PermissionStore } from "./permissions.ts";
-import type { WorkspacePermissions } from "@amalgative/protocol";
+import { DEFAULT_HISTORY_PAGE, type SheetHistoryStore } from "./sheetHistory.ts";
+import { CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
 
 /** Just the two SQL calls the store makes. */
 export interface PgLike {
@@ -52,7 +53,30 @@ const ROOM_TABLE_DDL = `
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`;
 
-export class CloudStore implements RoomStore, PermissionStore {
+const SHEET_HISTORY_DDL = `
+  CREATE TABLE IF NOT EXISTS sheet_history (
+    id       TEXT PRIMARY KEY,
+    room_id  TEXT NOT NULL,
+    sheet_id TEXT NOT NULL,
+    entry    JSONB NOT NULL,
+    at       BIGINT NOT NULL
+  )`;
+
+const SHEET_HISTORY_IDX_DDL = `
+  CREATE INDEX IF NOT EXISTS sheet_history_room_at ON sheet_history (room_id, at DESC)`;
+
+const ROOM_CHAT_DDL = `
+  CREATE TABLE IF NOT EXISTS room_chat (
+    id      TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    message JSONB NOT NULL,
+    at      BIGINT NOT NULL
+  )`;
+
+const ROOM_CHAT_IDX_DDL = `
+  CREATE INDEX IF NOT EXISTS room_chat_room_at ON room_chat (room_id, at ASC)`;
+
+export class CloudStore implements RoomStore, PermissionStore, SheetHistoryStore, ChatStore {
   private readonly pg: PgLike;
   private readonly redis: RedisLike;
   private readonly s3: S3Like;
@@ -69,6 +93,10 @@ export class CloudStore implements RoomStore, PermissionStore {
   /** Run once at boot (idempotent). Real deploys also run tenants/seats DDL. */
   async migrate(): Promise<void> {
     await this.pg.query(ROOM_TABLE_DDL);
+    await this.pg.query(SHEET_HISTORY_DDL);
+    await this.pg.query(SHEET_HISTORY_IDX_DDL);
+    await this.pg.query(ROOM_CHAT_DDL);
+    await this.pg.query(ROOM_CHAT_IDX_DDL);
     await this.permissions.migrate();
   }
 
@@ -122,6 +150,95 @@ export class CloudStore implements RoomStore, PermissionStore {
   async getBlob(key: string): Promise<Uint8Array | null> {
     return this.s3.get(key);
   }
+
+  // ── Append-only sheet history (SheetHistoryStore parity) ─────────────────
+  async appendHistory(roomId: string, entries: readonly HistoryEntry[]): Promise<void> {
+    for (const e of entries) {
+      await this.pg.query(
+        `INSERT INTO sheet_history (id, room_id, sheet_id, entry, at) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (id) DO NOTHING`,
+        [e.id, roomId, e.sheetId, JSON.stringify(e), e.at],
+      );
+    }
+  }
+
+  async historyFor(
+    roomId: string,
+    opts?: { sheetId?: string; limit?: number; before?: number },
+  ): Promise<{ entries: HistoryEntry[]; total: number; hasMore: boolean }> {
+    const limit = Math.min(Math.max(1, opts?.limit ?? DEFAULT_HISTORY_PAGE), DEFAULT_HISTORY_PAGE);
+    const { rows: countRows } = await this.pg.query<{ n: number | string }>(
+      opts?.sheetId
+        ? "SELECT COUNT(*) AS n FROM sheet_history WHERE room_id = $1 AND sheet_id = $2"
+        : "SELECT COUNT(*) AS n FROM sheet_history WHERE room_id = $1",
+      opts?.sheetId ? [roomId, opts.sheetId] : [roomId],
+    );
+    const total = Number(countRows[0]?.n ?? 0);
+
+    const where = ["room_id = $1"];
+    const params: unknown[] = [roomId];
+    if (opts?.sheetId) {
+      params.push(opts.sheetId);
+      where.push(`sheet_id = $${params.length}`);
+    }
+    if (opts?.before !== undefined) {
+      params.push(opts.before);
+      where.push(`at < $${params.length}`);
+    }
+    params.push(limit + 1);
+    const { rows } = await this.pg.query<{ entry: string | HistoryEntry }>(
+      `SELECT entry FROM sheet_history WHERE ${where.join(" AND ")} ORDER BY at DESC, id DESC LIMIT $${params.length}`,
+      params,
+    );
+    const parsed: HistoryEntry[] = [];
+    for (const r of rows) {
+      try {
+        const obj = typeof r.entry === "string" ? JSON.parse(r.entry) : r.entry;
+        parsed.push(HistoryEntrySchema.parse(obj));
+      } catch {
+        /* ignore corrupt row */
+      }
+    }
+    const hasMore = parsed.length > limit;
+    return { entries: hasMore ? parsed.slice(0, limit) : parsed, total, hasMore };
+  }
+
+  // ── Persistent per-room chat (ChatStore parity) ──────────────────────────
+  async appendChatMessage(msg: ChatMessage): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO room_chat (id, room_id, message, at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING`,
+      [msg.id, msg.room, JSON.stringify(msg), msg.at],
+    );
+  }
+
+  async listChatMessages(
+    room: string,
+    opts?: { before?: number; limit?: number },
+  ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+    const limit = Math.min(Math.max(1, opts?.limit ?? 50), CHAT_PAGE_MAX);
+    const params: unknown[] = [room];
+    const where = ["room_id = $1"];
+    if (opts?.before !== undefined) {
+      params.push(opts.before);
+      where.push(`at < $${params.length}`);
+    }
+    params.push(limit + 1);
+    const { rows } = await this.pg.query<{ message: string | ChatMessage }>(
+      `SELECT message FROM room_chat WHERE ${where.join(" AND ")} ORDER BY at DESC, id DESC LIMIT $${params.length}`,
+      params,
+    );
+    const decoded = rows.map((r) => (typeof r.message === "string" ? (JSON.parse(r.message) as ChatMessage) : r.message));
+    const hasMore = decoded.length > limit;
+    const page = hasMore ? decoded.slice(0, limit) : decoded;
+    page.reverse(); // chronological oldest -> newest
+    return { messages: page, hasMore };
+  }
+
+  async deleteRoomChat(room: string): Promise<void> {
+    await this.pg.query("DELETE FROM room_chat WHERE room_id = $1", [room]);
+  }
+
   async close(): Promise<void> {}
 
   private logKey(roomId: string): string {

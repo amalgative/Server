@@ -50,6 +50,8 @@ import {
 } from "@amalgative/protocol";
 import { loadConfig, type SelfHostedConfig } from "./config.ts";
 import { createAuthService, type AuthHttpResult, type AuthService } from "./auth.ts";
+import { createWebhookService, type WebhookService } from "./webhooks.ts";
+import { checkLatestRelease, formatPrometheusMetrics, logLine, runScheduledBackup } from "./ops.ts";
 import { resolveBootLicense, LicenseError, BUILD_POLICY, betaStatusLine } from "./license.ts";
 import { PACKAGED, SERVER_VERSION } from "./build.ts";
 import { prepareLaunch, launchBanner, lanAddresses, type LaunchPlan } from "./firstRun.ts";
@@ -70,10 +72,11 @@ export interface ServerHandle {
 
 /** Build + start the server under Apache-2.0 (no license key required). */
 export async function startSelfHostedServer(config: SelfHostedConfig): Promise<ServerHandle> {
+  const logFmt = config.logFormat ?? "text";
   const entitlement = resolveBootLicense(config);
-  console.error(`[${NAME}] ${VERSION} (Apache-2.0 open source)`);
+  logLine(logFmt, "info", NAME, `${VERSION} (Apache-2.0 open source)`);
   const beta = betaStatusLine(BUILD_POLICY);
-  if (beta) console.error(`[${NAME}] ${beta.line}`);
+  if (beta) logLine(logFmt, "info", NAME, beta.line);
 
   /* Huddle email (§A9.1). ⚠⚠ A bad setting REFUSES the boot rather than running with mail
      silently off: an admin who set AMED_SMTP_URL expects invites to go out. Every problem
@@ -81,12 +84,14 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
      that, and the boot log gets `mailStatusLine`, never the setting itself. */
   const mailSettings = parseMailSettings({ smtpUrl: config.smtpUrl, mailFrom: config.mailFrom, publicUrl: config.publicUrl });
   if (!mailSettings.ok) throw new Error(`email settings are invalid:\n  - ${mailSettings.errors.join("\n  - ")}`);
-  console.error(`[${NAME}] ${mailStatusLine(mailSettings.config)}`);
+  logLine(logFmt, "info", NAME, mailStatusLine(mailSettings.config));
   const mailer = createMailer(mailSettings.config);
   const mailStatus = mailStatusLine(mailSettings.config);
 
   mkdirSync(config.dataDir, { recursive: true });
   const store = new SqliteStore(join(config.dataDir, "rooms.db"));
+  const webhooks = createWebhookService({ store, dev: config.dev });
+  const metrics = { httpRequestsTotal: 0 };
   const manager = new RoomManager(store, {
     ...DEFAULT_MANAGER_CONFIG,
     maxMembers: config.maxMembersPerRoom,
@@ -102,7 +107,10 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   /* Filled below: the Huddle service tells the Plan Room when a round finishes (§64.4). */
   let planroomsRef: PlanroomService | null = null;
   const huddles = createHuddleService({
-    onFinished: (huddleId) => planroomsRef?.attachFinished(huddleId),
+    onFinished: (huddleId) => {
+      planroomsRef?.attachFinished(huddleId);
+      webhooks.emit({ actor: "huddle", action: "huddle.finished", target: huddleId });
+    },
     store,
     secret,
     hostCode: config.hostCode ?? "",
@@ -132,6 +140,20 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   const warnTimer = setInterval(warnPurges, 60 * 60_000);
   warnTimer.unref();
   warnPurges();
+
+  const backupHours = config.backupIntervalHours ?? 0;
+  const backupTimer =
+    backupHours > 0
+      ? setInterval(() => {
+          try {
+            const res = runScheduledBackup(store, config.dataDir, config.backupKeep ?? 7);
+            webhooks.emit({ actor: "system", action: "backup.completed", target: res.path, detail: `pruned=${res.pruned}` });
+          } catch (e) {
+            logLine(logFmt, "error", NAME, `scheduled backup failed: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }, Math.max(1, backupHours) * 3_600_000)
+      : null;
+  backupTimer?.unref();
 
   // Per-room join codes (in-memory); fall back to the server-wide code.
   const roomCodes = new Map<string, string>();
@@ -306,7 +328,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   });
   console.error(`[${NAME}] auth: ${auth.statusLine()}`);
   const handler = (req: IncomingMessage, res: ServerResponse) =>
-    handleHttp(req, res, { manager, config, createRoomCode, sheetGrantFor, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, draftSpaces, draftSpaceLimiter, auth, mailer, mailStatus, startedAt, runtime, pkiRelayHandler });
+    handleHttp(req, res, { manager, config, createRoomCode, sheetGrantFor, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, draftSpaces, draftSpaceLimiter, auth, webhooks, metrics, mailer, mailStatus, startedAt, runtime, pkiRelayHandler });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
     : createHttpServer(handler);
@@ -352,6 +374,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
       huddles.shutdown();
       planrooms.shutdown();
       clearInterval(warnTimer);
+      if (backupTimer) clearInterval(backupTimer);
       /* ⚠ Await it: an in-flight sweep would otherwise purge against a closed database. */
       await stopSweeper();
       await stopPlanroomRetention();
@@ -389,6 +412,8 @@ interface HttpCtx {
   draftSpaces: DraftSpaceService;
   draftSpaceLimiter: LinkRateLimiter;
   auth: AuthService;
+  webhooks: WebhookService;
+  metrics: { httpRequestsTotal: number };
   startedAt: number;
   runtime: { port: number; useTls: boolean };
   pkiRelayHandler: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>) | null;
@@ -437,6 +462,7 @@ function isWorkspaceManager(req: IncomingMessage, ctx: HttpCtx): boolean {
 }
 
 function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): void {
+  ctx.metrics.httpRequestsTotal++;
   const url = new URL(req.url ?? "/", "http://localhost");
   const p = url.pathname;
 
@@ -461,6 +487,20 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
    * credentials on would make `*` illegal and, with an echoed origin, would hand
    * exactly that ability to any site the admin happens to have open.
    */
+  if (p === "/mcp") {
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("vary", "origin");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-headers": "authorization, content-type, x-amalgative-identity",
+        "access-control-max-age": "600",
+        "content-length": "0",
+      });
+      return void res.end();
+    }
+  }
+
   if (p === "/admin" || p.startsWith("/admin/") || p === "/workspace" || p.startsWith("/workspace/")) {
     res.setHeader("access-control-allow-origin", "*");
     res.setHeader("vary", "origin");
@@ -547,8 +587,16 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     const m = /^\/admin\/planrooms(?:\/(pr-[a-z2-7]{16})\/(rekey|delete))?$/.exec(p);
     if (m && !m[1] && req.method === "GET") return void ctx.planrooms.adminList().then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
     if (m && m[1] && req.method === "POST") {
-      const run = m[2] === "rekey" ? ctx.planrooms.adminRekey(m[1]) : ctx.planrooms.adminRemove(m[1]);
-      return void run.then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
+      const targetId = m[1];
+      const run = m[2] === "rekey" ? ctx.planrooms.adminRekey(targetId) : ctx.planrooms.adminRemove(targetId);
+      return void run
+        .then((r) => {
+          if (m[2] === "delete" && r.status < 300) {
+            ctx.webhooks.emit({ actor: "admin", action: "planroom.deleted", target: targetId });
+          }
+          json(res, r.status, r.body);
+        })
+        .catch(() => json(res, 500, { error: "internal" }));
     }
     return json(res, 405, { error: "method not allowed" });
   }
@@ -560,8 +608,16 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     const m = /^\/admin\/draft-spaces(?:\/(dr-[a-z2-7]{16})\/(rekey|delete))?$/.exec(p);
     if (m && !m[1] && req.method === "GET") return void ctx.draftSpaces.adminList().then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
     if (m && m[1] && req.method === "POST") {
-      const run = m[2] === "rekey" ? ctx.draftSpaces.adminRekey(m[1]) : ctx.draftSpaces.adminRemove(m[1]);
-      return void run.then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
+      const targetId = m[1];
+      const run = m[2] === "rekey" ? ctx.draftSpaces.adminRekey(targetId) : ctx.draftSpaces.adminRemove(targetId);
+      return void run
+        .then((r) => {
+          if (m[2] === "delete" && r.status < 300) {
+            ctx.webhooks.emit({ actor: "admin", action: "draftspace.deleted", target: targetId });
+          }
+          json(res, r.status, r.body);
+        })
+        .catch(() => json(res, 500, { error: "internal" }));
     }
     return json(res, 405, { error: "method not allowed" });
   }
@@ -811,6 +867,33 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
 
   if (req.method === "GET" && p === "/health") return json(res, 200, { ok: true });
 
+  if (req.method === "GET" && p === "/metrics") {
+    if (!ctx.config.metricsEnabled) return json(res, 404, { error: "not found" });
+    if (!ctx.config.metricsPublic && !isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    const rooms = ctx.manager.describe();
+    const clients = rooms.reduce((sum, r) => sum + r.members, 0);
+    const dbBase = join(ctx.config.dataDir, "rooms.db");
+    const dbBytes = fileBytes(dbBase) + fileBytes(`${dbBase}-wal`) + fileBytes(`${dbBase}-shm`);
+    const totalBytes = dirBytes(ctx.config.dataDir);
+    const now = Date.now();
+    const activeSessions = ctx.store.listAuthSessions().filter((s) => !s.revokedAt && s.expiresAt > now).length;
+    const enabledHooks = ctx.webhooks.listWebhooks().filter((w) => w.enabled).length;
+    const body = formatPrometheusMetrics({
+      version: VERSION,
+      uptimeSeconds: (now - ctx.startedAt) / 1000,
+      roomsActive: rooms.length,
+      clientsConnected: clients,
+      storageDbBytes: dbBytes,
+      storageTotalBytes: totalBytes,
+      httpRequestsTotal: ctx.metrics.httpRequestsTotal,
+      webhooksConfigured: enabledHooks,
+      authSessionsActive: activeSessions,
+    });
+    res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" });
+    res.end(body);
+    return;
+  }
+
   if (req.method === "GET" && p === "/info") {
     return json(res, 200, {
       name: NAME,
@@ -842,6 +925,8 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     const dbBase = join(ctx.config.dataDir, "rooms.db");
     const dbBytes = fileBytes(dbBase) + fileBytes(`${dbBase}-wal`) + fileBytes(`${dbBase}-shm`);
     const totalBytes = dirBytes(ctx.config.dataDir);
+    const warnMb = ctx.config.storageWarnMb ?? 0;
+    const storageWarning = warnMb > 0 && totalBytes >= warnMb * 1024 * 1024;
     return json(res, 200, {
       name: NAME,
       version: VERSION,
@@ -849,7 +934,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       allowlistOnly: ctx.config.allowlistOnly,
       startedAt: ctx.startedAt,
       uptimeMs: Math.max(0, Date.now() - ctx.startedAt),
-      storage: { dataDir: ctx.config.dataDir, dbBytes, totalBytes },
+      storage: { dataDir: ctx.config.dataDir, dbBytes, totalBytes, storageWarnMb: warnMb, storageWarning },
       urls: {
         publicUrl: ctx.config.publicUrl || null,
         local: `${scheme}://localhost:${ctx.runtime.port}`,
@@ -884,6 +969,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       const parsedRole = RoleSchema.safeParse(role);
       if (!id || !parsedRole.success) return json(res, 400, { error: "id + valid role required" });
       ctx.store.upsertMember(id.trim(), parsedRole.data);
+      ctx.webhooks.emit({ actor: "admin", action: "member.updated", target: id.trim(), detail: `role=${parsedRole.data}` });
       return json(res, 200, { ok: true });
     });
   }
@@ -893,6 +979,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       const id = (body as { id?: string }).id;
       if (!id) return json(res, 400, { error: "id required" });
       ctx.store.removeMember(id);
+      ctx.webhooks.emit({ actor: "admin", action: "member.updated", target: id, detail: "removed" });
       return json(res, 200, { ok: true });
     });
   }
@@ -1028,7 +1115,10 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
         .revokeLink(id, revTime)
         .then(() => ctx.store.revokeShare(id, revTime))
         .then(() => ctx.store.deleteArtifact(id))
-        .then(() => json(res, 200, { ok: true }))
+        .then(() => {
+          ctx.webhooks.emit({ actor: "admin", action: "link.revoked", target: id });
+          json(res, 200, { ok: true });
+        })
         .catch(() => json(res, 500, { error: "internal" }));
     });
   }
@@ -1059,6 +1149,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
         createdAt: Date.now(),
         createdBy: "admin",
       });
+      ctx.webhooks.emit({ actor: "admin", action: "owner_token.created", target: id, detail: label });
       return json(res, 201, { id, label, scope: "workspace-owner", workspaceId: ctx.config.workspaceId, token });
     });
   }
@@ -1069,6 +1160,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       const id = typeof (body as { id?: unknown }).id === "string" ? (body as { id: string }).id.trim() : "";
       if (!id) return json(res, 400, { error: "id required" });
       if (!ctx.store.revokeScopedToken(id, Date.now())) return json(res, 404, { error: "no such token" });
+      ctx.webhooks.emit({ actor: "admin", action: "owner_token.revoked", target: id });
       return json(res, 200, { ok: true, id });
     });
   }
@@ -1082,6 +1174,10 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
     return readBody(req, res, (body) => {
       const r = ctx.auth.adminRevokeSession(body);
+      if (r.status < 300) {
+        const b = body as { id?: string; identity?: string };
+        ctx.webhooks.emit({ actor: "admin", action: "auth.session.revoked", target: b.id ?? b.identity ?? "session" });
+      }
       return json(res, r.status, r.body);
     });
   }
@@ -1129,6 +1225,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
         "content-length": String(buf.length),
       });
       res.end(buf);
+      ctx.webhooks.emit({ actor: "admin", action: "backup.downloaded", target: `amalgative-backup-${stamp}.sqlite` });
     } catch {
       if (!res.headersSent) json(res, 500, { error: "backup failed" });
     } finally {
@@ -1141,19 +1238,77 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     return;
   }
 
-  if (req.method === "POST" && p === "/mcp") {
+  if (req.method === "GET" && p === "/admin/audit") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    const limitRaw = url.searchParams.get("limit");
+    const beforeRaw = url.searchParams.get("beforeId");
+    const action = (url.searchParams.get("action") ?? "").trim() || undefined;
+    const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : 100;
+    const beforeId = beforeRaw && /^\d+$/.test(beforeRaw) ? Number(beforeRaw) : undefined;
+    return json(res, 200, { entries: ctx.webhooks.listAudit({ limit, action, beforeId }) });
+  }
+
+  if (req.method === "GET" && p === "/admin/webhooks") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return json(res, 200, { webhooks: ctx.webhooks.listWebhooks() });
+  }
+
+  if (req.method === "POST" && p === "/admin/webhooks") {
     if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
     return readBody(req, res, (body) => {
+      void ctx.webhooks.createWebhook(body).then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
+    });
+  }
+
+  if (req.method === "POST" && p === "/admin/webhooks/delete") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return readBody(req, res, (body) => {
+      const r = ctx.webhooks.deleteWebhook(body);
+      return json(res, r.status, r.body);
+    });
+  }
+
+  if (req.method === "POST" && p === "/admin/webhooks/test") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return readBody(req, res, (body) => {
+      void ctx.webhooks.sendTest(body).then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
+    });
+  }
+
+  if (req.method === "GET" && p === "/admin/update-check") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return void checkLatestRelease(VERSION)
+      .then((out) => json(res, out.ok ? 200 : 200, out))
+      .catch(() => json(res, 200, { ok: false, currentVersion: VERSION, releaseUrl: "https://github.com/amalgative/Server/releases", error: "check failed" }));
+  }
+
+  if (req.method === "POST" && p === "/mcp") {
+    const authHdr = req.headers.authorization;
+    const bearer = typeof authHdr === "string" && /^Bearer\s+(.+)$/i.test(authHdr) ? /^Bearer\s+(.+)$/i.exec(authHdr)![1]!.trim() : "";
+    let identity: string | null = null;
+    if (isAdmin(req, ctx)) {
       const rawIdentity = req.headers["x-amalgative-identity"];
-      const identity =
-        typeof rawIdentity === "string" && rawIdentity.trim().length > 0 ? rawIdentity.trim() : "admin";
+      identity = typeof rawIdentity === "string" && rawIdentity.trim().length > 0 ? rawIdentity.trim() : "admin";
+    } else if (bearer.startsWith("ams_")) {
+      const sv = ctx.auth.verifySession(bearer);
+      if (sv.kind !== "valid") return json(res, 401, { error: "unauthorized" });
+      if (ctx.config.allowlistOnly && !ctx.store.getMember(sv.session.identity)) {
+        return json(res, 403, { error: "not on the allowlist" });
+      }
+      // Vouched identity comes strictly from the signed-in session, never x-amalgative-identity.
+      identity = sv.session.identity;
+    } else {
+      return json(res, 401, { error: "unauthorized" });
+    }
+    const callerIdentity = identity;
+    return readBody(req, res, (body) => {
       void handleRemoteMcpRequest({
         body,
         manager: ctx.manager,
         resolveCaller: async (roomId) => {
-          if (!roomId) return { identity, grant: DENY_ALL };
-          const grant = (await ctx.sheetGrantFor(identity, roomId)) ?? DENY_ALL;
-          return { identity, grant };
+          if (!roomId) return { identity: callerIdentity, grant: DENY_ALL };
+          const grant = (await ctx.sheetGrantFor(callerIdentity, roomId)) ?? DENY_ALL;
+          return { identity: callerIdentity, grant };
         },
       })
         .then((out) => json(res, out.status, out.body))
@@ -1420,7 +1575,13 @@ function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, url: URL,
         if (req.method !== "PUT") return json(res, 405, { error: "method not allowed" });
         const q = url.searchParams;
         return readPdfCapped(req, res, cap, (bytes, sha256) =>
-          send(pr.checkin({ planroomId, fileId, claimedSha256: q.get("sha256"), note: q.get("note"), bytes, sha256, authorization })));
+          void pr
+            .checkin({ planroomId, fileId, claimedSha256: q.get("sha256"), note: q.get("note"), bytes, sha256, authorization })
+            .then((r) => {
+              if (r.status < 300) ctx.webhooks.emit({ actor: "planroom", action: "planroom.checkin", target: `${planroomId}/${fileId}` });
+              json(res, r.status, r.body);
+            })
+            .catch(() => json(res, 500, { error: "internal" })));
       }
     }
   }
@@ -1449,7 +1610,18 @@ function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, url: UR
 
   if (p === "/draft-spaces") {
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
-    return readBody(req, res, (body) => send(ds.create(body, { admin: isAdmin(req, ctx) })));
+    return readBody(req, res, (body) =>
+      void ds
+        .create(body, { admin: isAdmin(req, ctx) })
+        .then((r) => {
+          if (r.status === 201) {
+            const b = r.body as { spaceId?: string };
+            ctx.webhooks.emit({ actor: "draftspace", action: "draftspace.created", target: b.spaceId ?? "draft-space" });
+          }
+          json(res, r.status, r.body);
+        })
+        .catch(() => json(res, 500, { error: "internal" })),
+    );
   }
   if (p === "/draft-spaces/join") {
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
@@ -1478,7 +1650,11 @@ function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, url: UR
     case "/invites/remove":
       return post((body) => ds.removeInvite({ spaceId, authorization, body }));
     case "/delete":
-      return post(() => ds.remove({ spaceId, authorization }));
+      return post(async () => {
+        const r = await ds.remove({ spaceId, authorization });
+        if (r.status < 300) ctx.webhooks.emit({ actor: "draftspace", action: "draftspace.deleted", target: spaceId });
+        return r;
+      });
     case "/assets": {
       if (req.method !== "PUT") return json(res, 405, { error: "method not allowed" });
       const q = url.searchParams;

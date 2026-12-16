@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS launchd daemon for Amalgative Server -->
+<!-- Copy to /Library/LaunchDaemons/com.amalgative.server.plist and run: -->
+<!--   sudo launchctl load -w /Library/LaunchDaemons/com.amalgative.server.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.amalgative.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/opt/amalgative-server/apps/self-hosted/src/server.ts</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/opt/amalgative-server</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AMED_SERVER_HOST</key>
+    <string>0.0.0.0</string>
+    <key>AMED_SERVER_PORT</key>
+    <string>8788</string>
+    <key>AMED_DATA_DIR</key>
+    <string>/var/lib/amalgative-server</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/var/log/amalgative-server.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/amalgative-server.err.log</string>
+</dict>
+</plist>

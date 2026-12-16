@@ -221,59 +221,71 @@ test("⚠⚠ a permission row turns DENY_ALL into a real grant, and the welcome 
 });
 
 /**
- * ⛔⛔ **A KNOWN GAP, PINNED RATHER THAN FIXED — §14.2's dynamic views are INERT
- * ON CLOUD, and this test exists so that stays visible.**
- *
- * `apps/cloud-session-server/src/server.ts` resolves a grant with
- *
- *     resolveGrant({ model, path: { workspace: tenantId }, reader: { id: identity } })
- *
- * and **no `sheet`**. `apps/self-hosted/src/server.ts` passes
- * `room.sheetStateForHost(config.workspaceId)`. `resolveGrant` returns `null` for a
- * reader who holds only a dynamic view and no membership when it has no sheet to
- * resolve the view's rows against — which is correct and fail-closed for a caller
- * that cannot see the sheet, and means the twenty subcontractors §14.2 exists for
- * get `DENY_ALL` on cloud and a working grant on self-hosted, **from the same
- * authored model.**
- *
- * ⚠ Measured 2026-09-11 over a model loaded out of a real Postgres, one variable
- * changed. Not inferred from reading the two call sites.
- *
- * ⚠ **This test asserts the CURRENT behaviour on purpose.** Closing the gap is a
- * product decision (it means loading the room inside cloud's `authorize`, as
- * self-hosted already does, and deciding what a cloud room's sheet scope is) — so
- * this fails loudly if the behaviour changes, in either direction, rather than the
- * change landing unnoticed. Delete it in the commit that decides.
+ * §14.2 dynamic-view parity on cloud: `cloud-session-server` resolves dynamic views
+ * against the live room's sheet state (`room.sheetStateForHost(tenantId)`), matching
+ * self-hosted while keeping non-member viewers off paid seats.
  */
-test("⛔ the cloud call and the self-hosted call disagree about a dynamic-view recipient", () => {
-  const m = model();
-  const base = { model: m, path: { workspace: TENANT } } as const;
+test("cloud resolves §14.2 dynamic-view recipients against the live room sheet without claiming a seat", async () => {
+  const store = new CloudStore({ pg: new FakePg(), redis: new FakeRedis(), s3: new FakeS3() });
+  await store.migrate();
+  await store.savePermissions(model());
 
-  // Size first: a model with no view would make every assertion below vacuous.
-  assert.equal(m.dynamicViews.length, 1);
-  assert.equal(m.dynamicViews[0]!.principals.length, 1);
+  const session = await startSessionServer(sessionCfg(0), { store });
+  const url = `ws://127.0.0.1:${session.port}`;
+  try {
+    // Seed the room with the 5 rows and contractor cells as Ann.
+    const room = await session.manager.get(ROOM);
+    room.setDerivedColumns(TENANT, []);
+    const annGrant = resolveGrant({ model: model(), path: { workspace: TENANT }, reader: { id: "ann" }, sheet: SHEET })!;
+    room.applySheetOps(
+      "seed",
+      [
+        ...SHEET.rowIds.map((rowId, idx) => ({
+          kind: "row" as const,
+          sheetId: TENANT,
+          rowId,
+          parentId: null,
+          order: `a${idx}`,
+          ts: idx + 1,
+          author: "ann",
+        })),
+        ...SHEET.cells.map((c, idx) => ({
+          kind: "cell" as const,
+          sheetId: TENANT,
+          rowId: c.rowId,
+          columnId: c.columnId,
+          value: c.value,
+          ts: 20 + idx,
+          author: "ann",
+        })),
+      ],
+      annGrant,
+      "ann",
+    );
 
-  // The cloud call — no sheet.
-  assert.equal(resolveGrant({ ...base, reader: { id: "sub" } }), null, "cloud resolved a view; the gap may be closed");
+    // Connect Sub (who holds ONLY the dynamic view, with viewer seat exemption).
+    const welcomeSub = (await connect(url, ticketFor("sub", "viewer"), "cSub")) as {
+      t: string;
+      members: unknown[];
+      snapshot: { sheet?: Record<string, { rows: { rowId: string }[] }> };
+    };
+    assert.equal(welcomeSub.t, "welcome");
 
-  // The self-hosted call — the SAME model, with a sheet.
-  const onHost = resolveGrant({ ...base, reader: { id: "sub" }, sheet: SHEET });
-  assert.ok(onHost, "self-hosted stopped resolving a dynamic view — this is a REGRESSION, not the gap");
-  assert.equal(ids(onHost.rows), "some[r1,r3]", "2 of 5 rows — the view's filter");
-  assert.equal(ids(onHost.columns), "some[finish,task]");
-  assert.equal(ids(onHost.editableColumns), "some[finish]");
-  assert.equal(onHost.seesRoster, false, "§14.2: a view recipient never sees the other members");
-
-  // ⚠⚠ THE CONTROL, and without it the two above only prove that a sheet argument
-  // changes an answer. A reader the model names NOWHERE must be `null` with a
-  // sheet as well — the sheet is not a blanket grant.
-  assert.equal(resolveGrant({ ...base, reader: { id: "bob" } }), null);
-  assert.equal(resolveGrant({ ...base, reader: { id: "bob" }, sheet: SHEET }), null, "the sheet granted a stranger");
-
-  // ⚠ And a MEMBER is unaffected by the sheet either way, which is why the gap
-  // hid: every reader anybody has actually connected on cloud is a member.
-  assert.equal(resolveGrant({ ...base, reader: { id: "ann" } })?.role, "editor");
-  assert.equal(resolveGrant({ ...base, reader: { id: "ann" }, sheet: SHEET })?.role, "editor");
+    const subGrant = room.sheetGrantOf("cSub");
+    assert.equal(ids(subGrant.rows), "some[r1,r3]", "cloud resolved dynamic view to Sub's two rows");
+    assert.equal(ids(subGrant.columns), "some[finish,task]");
+    assert.equal(ids(subGrant.editableColumns), "some[finish]");
+    assert.equal(subGrant.seesRoster, false, "dynamic view recipient never sees team roster");
+    assert.equal(welcomeSub.members.length, 1, "welcome roster narrowed to self alone");
+    assert.deepEqual(
+      welcomeSub.snapshot.sheet?.[TENANT]?.rows.map((r) => r.rowId).sort(),
+      ["r1", "r3"],
+    );
+  } finally {
+    for (const ws of opened) ws.terminate();
+    opened.length = 0;
+    await session.close();
+  }
 });
 
 /**

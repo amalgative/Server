@@ -29,6 +29,8 @@ export {
 export { MemoryStore } from "./memory.ts";
 export {
   SqliteStore,
+  type AuditEntry,
+  type WebhookRecord,
   type MemberRecord,
   type AuthChallengeRow,
   type AuthSessionRow,
