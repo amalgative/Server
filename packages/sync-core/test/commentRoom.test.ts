@@ -488,3 +488,60 @@ test("⚠⚠ hydration is NARROWED — a joiner is not sent comments on rows the
   r.setSheetGrant("R2", editorAll());
   assert.deepEqual([...new Set(r.commentStateFor("R2").map((o) => o.commentId))].sort(), ["c1", "c9"]);
 });
+
+// ---------------------------------------------------------------------------
+// A shared scenario's conversation (Sequence 0.6.6) — `scenario:<id>[:<task>]` in `rowId`
+// ---------------------------------------------------------------------------
+
+/** Every row, SOME columns — the reader the row axis alone let through: `rows: ALL` allows any key. */
+const colsNarrow = (): Grant => makeGrant({ role: "editor", rows: ALL, columns: some(["name"]), editableColumns: ["name"] });
+
+test("⚠⚠ a scenario thread is not fanned out to a COLUMN-narrowed reader with every row — live, or on join", () => {
+  const r = room();
+  const narrow = conn("N");
+  const mate = conn("M");
+  r.join(narrow, presence);
+  r.join(mate, presence);
+  r.setSheetGrant("N", colsNarrow());
+  r.setSheetGrant("M", editorAll());
+
+  r.applyCommentOps(
+    "A",
+    [post("c_scn", "scenario:scn_1", "ann"), post("c_task", "scenario:scn_1:r1", "ann", 2), post("c_row", "r1", "ann", 3)],
+    editorAll(),
+  );
+  r.applyCommentOps("A", [edit("c_scn", "ann", 4), reactOp("c_task", "bob", "👍", 5)], editorAll());
+
+  const live = (c: ReturnType<typeof conn>) =>
+    (c.sent.filter((m) => m.t === "commentOp") as Extract<ServerMsg, { t: "commentOp" }>[]).flatMap((m) => m.ops);
+  // The edit and the react carry no row: they are placed by the room's record of the post.
+  assert.deepEqual([...new Set(live(narrow).map((o) => o.commentId))], ["c_row"], "a scenario thread was fanned out");
+  assert.deepEqual(
+    [...new Set(r.commentStateFor("N").map((o) => o.commentId))],
+    ["c_row"],
+    "a scenario thread was hydrated for a column-narrowed joiner",
+  );
+  // The control: the full member beside them gets all three, both ways.
+  assert.deepEqual([...new Set(live(mate).map((o) => o.commentId))].sort(), ["c_row", "c_scn", "c_task"]);
+  assert.deepEqual([...new Set(r.commentStateFor("M").map((o) => o.commentId))].sort(), ["c_row", "c_scn", "c_task"]);
+});
+
+test("⚠⚠ a column-narrowed reader may not post into, react on or resolve a scenario thread — `row`", () => {
+  const r = room();
+  r.applyCommentOps("A", [post("c_scn", "scenario:scn_1", "ann")], editorAll());
+  const { accepted, refused } = r.applyCommentOps(
+    "N",
+    [
+      post("c_mine", "scenario:scn_1", "nat", 2),
+      post("c_mine2", "scenario:scn_1:r1", "nat", 3),
+      reactOp("c_scn", "nat", "👍", 4),
+      { kind: "resolve", commentId: "c_scn", stamp: { ts: 5, author: "nat" }, resolved: true, at: 5, by: "nat" },
+    ],
+    colsNarrow(),
+  );
+  assert.deepEqual(accepted, []);
+  assert.deepEqual(refused.map((x) => x.reason), ["row", "row", "row", "row"]);
+  // The control: the same reader posts on a row they see, and the full member posts on the thread.
+  assert.equal(r.applyCommentOps("N", [post("c_ok", "r1", "nat", 6)], colsNarrow()).accepted.length, 1);
+  assert.equal(r.applyCommentOps("A", [post("c_ok2", "scenario:scn_1", "ann", 7)], editorAll()).accepted.length, 1);
+});

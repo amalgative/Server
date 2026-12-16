@@ -1,16 +1,17 @@
 # Amalgative Server
 
-Open-source collaboration server for **Amalgative Redline** (`github.com/amalgative/Redline`), Amalgative Draft, and Amalgative Sequence, licensed under the **Apache License 2.0**.
+Open-source collaboration server for **Amalgative Redline** (`github.com/amalgative/Redline`), **Amalgative Draft**, and **Amalgative Sequence**, licensed under the **Apache License 2.0**.
 
-Run it on your own machine, LAN host, server, or container to host live multi-user reviews without cloud lock-in, license keys, or expiry dates.
+Run it on your own machine, LAN host, server, or container to host live multi-user collaboration without cloud lock-in, license keys, or expiry dates.
 
 ## What It Provides
 
-- **Self-hosted server (`apps/self-hosted`):** Single Node.js process with SQLite storage for rooms, PDFs, markups, and metadata.
-  - **Huddles:** Live multi-sheet PDF review sessions with presenter follow-cursor, live peer presence, roles (`host`, `markup`, `view`), offline queue reconciliation, and finished downloadable review packages.
-  - **Plan Room:** Persistent shared folders with per-file revisions, check-out / check-in locks, shareable external links, and one-click Huddle launch.
-  - **Live Collab Rooms:** Real-time WebSocket (`ws://` / `wss://`) last-writer-wins markup sync with Lamport timestamps and automatic reconnect delta replay.
-  - **Admin Console (`/admin`):** Built-in web console for managing host codes, invite-only allowlists, active rooms, Huddles, Plan Rooms, and optional SMTP email notifications.
+- **Self-hosted server (`apps/self-hosted`):** Single Node.js process with SQLite storage for rooms, PDFs, markups, CAD delta logs, schedule sheets, and metadata.
+  - **Redline Huddles & Plan Room:** Live multi-sheet PDF review sessions (presenter cursor following, roles, offline sync reconciliation, finished review archives) and persistent shared project folders with versioning, check-out/check-in locks, and shareable links.
+  - **Draft Multi-User Sync:** Append-only ordered CAD delta chains (`main` and divergent branches), stable per-identity author tags, and client-side conflict resolution.
+  - **Sequence Schedule Sync:** Cell/row/column/calendar/recurrence/scenario LWW sync, server-side A5 derived-column enforcement, row/column dynamic-view filtering, comments, and history.
+  - **Admin Console (`/admin`):** Tabbed web console with live Server Status bar (uptime, SQLite/storage footprint, copyable server URL, active clients), Huddles, Plan Rooms, Live Rooms & Members, Hosts & Access, and Email & Diagnostics.
+  - **Optional Web PKI CORS Relay (`AMED_PKI_RELAY=1`):** Opt-in, SSRF-guarded relay at `/pki/{tsa,ocsp,crl,aia}` so browser clients of Amalgative Redline can perform OCSP, CRL, AIA, and TSA checks without a separate relay service.
 - **Scale-out topology (`apps/cloud-control-plane` + `apps/cloud-session-server`):** Rendezvous-hashed routing control plane and stateless WebSocket session servers backed by Postgres, Redis, and S3 (`infra/`).
 
 ## Requirements
@@ -32,29 +33,40 @@ AMED_ADMIN_TOKEN=change-me AMED_HOST_CODE=TEAM-CODE npm run self-hosted
 # Open http://localhost:8788/admin
 ```
 
-See `.env.example` for all configuration options including TLS (`AMED_TLS_CERT` / `AMED_TLS_KEY`), invite-only allowlists (`AMED_ALLOWLIST_ONLY=1`), SMTP email invites (`AMED_SMTP_URL`), and Tailscale/NAT `AMED_PUBLIC_URL`.
+See `.env.example` for all configuration options including TLS (`AMED_TLS_CERT` / `AMED_TLS_KEY`), invite-only allowlists (`AMED_ALLOWLIST_ONLY=1`), SMTP email invites (`AMED_SMTP_URL`), Tailscale/NAT `AMED_PUBLIC_URL`, and the optional Web PKI CORS relay (`AMED_PKI_RELAY=1`).
 
 ## Docker
 
-A container image configuration is provided at `infra/docker/Dockerfile` (`infra/docker/docker-compose.cloud.yml` for the multi-node topology).
+Self-hosted Docker Compose:
+
+```bash
+docker compose -f apps/self-hosted/docker-compose.yml up -d --build
+docker compose -f apps/self-hosted/docker-compose.yml logs
+```
+
+On first start, `/data/server.env` is created inside the `amed-data` volume with a generated `AMED_ADMIN_TOKEN` and `AMED_HOST_CODE`. A standalone Dockerfile is at `apps/self-hosted/Dockerfile`, and the multi-node topology is at `infra/docker/Dockerfile` + `infra/docker/docker-compose.cloud.yml`.
 
 ## Repository Layout
 
 ```text
 packages/
-  protocol     versioned wire schema + shared validation (markup, sheet, huddle, planroom)
-  sync-core    transport-agnostic LWW room engine (presence, op-log, reconnect delta)
+  protocol     versioned wire schema + shared validation (markup, sheet, draft, huddle, planroom)
+  sync-core    transport-agnostic room engine (LWW, Draft append logs, presence, reconnect delta)
   ws-host      WebSocket transport host & abuse/rate limiting
   storage      RoomStore adapters (memory, sqlite, cloud Postgres/Redis/S3)
   licensing    entitlement & connect ticket helpers (optional for multi-tenant cloud)
 apps/
-  self-hosted           single-node server + SQLite + Huddles + Plan Room + /admin
+  self-hosted           single-node server + SQLite + Huddles + Plan Room + /admin + PKI relay
   cloud-control-plane   multi-node room routing, tickets, operator console
   cloud-session-server  stateless WebSocket session worker
 docs/
   CLIENT_INTEGRATION.md
   HUDDLE.md
   PLANROOM.md
+tools/
+  package-server.mjs    cross-platform release zip bundler (Node 24 LTS)
+  publicSnapshot.mjs    clean open-source snapshot exporter & hygiene scanner
+  admin-probe.mjs       Playwright browser + mutation verifier for /admin
 ```
 
 ## Testing

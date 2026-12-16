@@ -41,6 +41,7 @@ export * from "./history.ts";
 // what deliberately does NOT change (PROTOCOL_VERSION, hello, the markup SCHEMA_VERSION).
 export * from "./huddle.ts";
 export * from "./huddleRooms.ts";
+export * from "./chat.ts";
 // The Plan Room (docs/PLANROOM.md) — coupling (12). ⚠ THIS repo owns the shape and Redline
 // mirrors it, (11)'s direction. Its own PLANROOM_SCHEMA_VERSION. ⚠ It adds NO frame and NO
 // error code to messages.ts — see the file header for what deliberately does not change.

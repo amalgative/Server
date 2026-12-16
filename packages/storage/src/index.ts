@@ -28,6 +28,7 @@ export {
 } from "./sheetHistory.ts";
 export { MemoryStore } from "./memory.ts";
 export { SqliteStore, type MemberRecord } from "./sqlite.ts";
+export { hasChatStore, CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
 export { CloudStore } from "./cloud.ts";
 export type { PgLike, RedisLike, S3Like, CloudStoreDeps } from "./cloud.ts";
 export { FakePg, FakeRedis, FakeS3 } from "./cloudFakes.ts";

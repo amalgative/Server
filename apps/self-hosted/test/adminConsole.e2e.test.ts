@@ -221,3 +221,27 @@ test("⚠⚠ the admin page keeps the token to the TAB and out of every URL", ()
   const stored = [...page.matchAll(/sessionStorage\.setItem\(\s*"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(stored, ["amed-admin-token"], "the page stores something besides the admin token");
 });
+
+test("/info reports adminConfigured status and /admin/state includes server telemetry", { timeout: 30_000 }, async () => {
+  await withServer(async ({ http }) => {
+    const info = (await call("GET", `${http}/info`)).body;
+    assert.equal(info.adminConfigured, false);
+    assert.equal(info.license, "Apache-2.0");
+  }, { adminToken: "" });
+
+  await withServer(async ({ http }) => {
+    const info = (await call("GET", `${http}/info`)).body;
+    assert.equal(info.adminConfigured, true);
+    assert.deepEqual(info.pkiRelay, { enabled: false });
+
+    const st = await call("GET", `${http}/admin/state`, undefined, auth);
+    assert.equal(st.status, 200);
+    assert.equal(typeof st.body.startedAt, "number");
+    assert.equal(typeof st.body.uptimeMs, "number");
+    assert.equal(typeof st.body.clients, "number");
+    assert.equal(typeof st.body.storage?.dbBytes, "number");
+    assert.equal(typeof st.body.storage?.totalBytes, "number");
+    assert.ok(typeof st.body.urls?.local === "string" && st.body.urls.local.startsWith("http://localhost:"));
+    assert.equal(st.body.pkiRelay?.enabled, false);
+  });
+});

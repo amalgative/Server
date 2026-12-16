@@ -56,6 +56,12 @@ export interface SelfHostedConfig {
    * a mail: behind NAT or Tailscale the server cannot know its own reachable name.
    */
   publicUrl?: string;
+  /** `AMED_PKI_RELAY=1` — opt-in stateless CORS relay for Redline Web PKI (`/pki/{tsa,ocsp,crl,aia}`). */
+  pkiRelay?: boolean;
+  /** `AMED_PKI_RELAY_ORIGIN` — CORS Allow-Origin for `/pki/*` (defaults to `*`). */
+  pkiRelayOrigin?: string;
+  /** Upstream fetch timeout in ms for the PKI relay (defaults to 15000). */
+  pkiRelayTimeoutMs?: number;
 }
 
 function num(v: string | undefined, dflt: number): number {
@@ -84,5 +90,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     smtpUrl: env.AMED_SMTP_URL ?? "",
     mailFrom: env.AMED_MAIL_FROM ?? "",
     publicUrl: env.AMED_PUBLIC_URL ?? "",
+    pkiRelay: env.AMED_PKI_RELAY === "1",
+    pkiRelayOrigin: env.AMED_PKI_RELAY_ORIGIN ?? "*",
+    pkiRelayTimeoutMs: num(env.AMED_PKI_RELAY_TIMEOUT_MS, 15_000),
   };
 }

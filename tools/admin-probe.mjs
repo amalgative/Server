@@ -189,8 +189,24 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     }
     await page.goto(`${http}/admin`);
     await page.fill("#tokenInput", ADMIN);
-    await page.click("text=Connect");
-    await page.waitForSelector("#huddlesCard:not(.hidden)");
+    await page.click("#connectBtn");
+    await page.waitForSelector("#consoleRoot:not(.hidden)");
+    await page.waitForSelector("#statusBar");
+    check(/Apache-2\.0/.test(await page.locator("#licenseBadge").innerText()), "the header shows Apache-2.0");
+    check((await page.locator("#statStorage").innerText()).includes("KB") || (await page.locator("#statStorage").innerText()).includes("B"), "the status bar shows SQLite/storage footprint");
+    check((await page.locator("#statUrl [data-act=copy-text]").count()) === 1, "the status bar has a Copy button for the server URL");
+
+    /* ── Overview: generate room join code + Copy button ───────────────────── */
+    await page.fill("#roomInput", "project:probe-room");
+    await page.click("#makeCodeBtn");
+    await page.waitForSelector("#codeMsg [data-secret]");
+    const roomCode = (await page.locator("#codeMsg [data-secret]").innerText()).trim();
+    check(/^[0-9a-f]{8}$/.test(roomCode), `Overview generated a room join code (${roomCode})`);
+    check((await page.locator("#codeMsg [data-act=copy-text]").count()) === 1, "generated room join code has a Copy button");
+
+    /* ── Switch to Huddles tab ─────────────────────────────────────────────── */
+    await page.click("#tab-huddles");
+    await page.waitForSelector("#panel-huddles:not(.hidden)");
     await page.waitForSelector(`tr[data-huddle="${hA.huddleId}"]`);
     log(" connected");
 
@@ -213,8 +229,13 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     check(shownPurge === new Date(cPurge).toISOString(), `the finished Huddle's delete date is the server's purgeAt (${shownPurge})`);
     check(/Kept until deleted/.test(await page.locator(`tr[data-huddle="${hD.huddleId}"]`).innerText()), "a keep-until-deleted Huddle says so");
     check(/30 days after it finishes/.test(await page.locator(`tr[data-huddle="${hA.huddleId}"]`).innerText()), "an open Huddle says when its countdown will start");
+    await page.fill("#huddleFilter", "Façade");
+    check((await page.locator(`tr[data-huddle="${hB.huddleId}"]`).count()) === 1 && (await page.locator(`tr[data-huddle="${hA.huddleId}"]`).count()) === 0, "Huddles search filter narrows rows");
+    await page.fill("#huddleFilter", "");
 
     /* ── Hosts: shared code status, issue, re-issue, remove ─────────────────── */
+    await page.click("#tab-hosts");
+    await page.waitForSelector("#panel-hosts:not(.hidden)");
     const shared = await page.locator("#sharedHostCode").innerText();
     check(/Shared host code: set/.test(shared), "the page says a shared host code is set");
     check(!(await page.content()).includes(SHARED_HOST_CODE), "the page never shows the shared host code itself");
@@ -253,6 +274,8 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     check((await call("POST", "/huddles", { title: "gone", identity: "cy@firm.example", hostCode: code2 }, null)).status === 403, "over HTTP: a removed host's code is refused");
 
     /* ── Re-key a Huddle: shown once, works, the old one does not ──────────── */
+    await page.click("#tab-huddles");
+    await page.waitForSelector("#panel-huddles:not(.hidden)");
     await page.click(`tr[data-huddle="${hA.huddleId}"] [data-act=rekey-huddle]`);
     await page.waitForSelector("#confirmDlg[open]");
     check(/stops working now/.test(await page.locator("#confirmBody").innerText()), "the re-key confirm says the current key stops working");
@@ -273,7 +296,9 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     await page.click("#huddleOnce [data-act=close-once]");
     check(!(await page.content()).includes(newKey), "Done removes the key from the page");
     await page.reload();
-    await page.waitForSelector("#huddlesCard:not(.hidden)");
+    await page.waitForSelector("#consoleRoot:not(.hidden)");
+    await page.click("#tab-huddles");
+    await page.waitForSelector("#panel-huddles:not(.hidden)");
     await page.waitForSelector(`tr[data-huddle="${hA.huddleId}"]`);
     check(!(await page.content()).includes(newKey), "after a reload the key is nowhere on the page — shown once");
 
@@ -309,6 +334,8 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     check((await page.locator("#huddleOnce [data-secret]").count()) === 0, "…and shows no key");
 
     /* ── Plan Rooms: re-key and delete ─────────────────────────────────────── */
+    await page.click("#tab-planrooms");
+    await page.waitForSelector("#panel-planrooms:not(.hidden)");
     await page.waitForSelector(`tr[data-planroom="${pr.planroomId}"]`);
     check(/Tower A drawings/.test(await page.locator("#planroomsBody").innerText()), "the Plan Room is listed");
     await page.click(`tr[data-planroom="${pr.planroomId}"] [data-act=rekey-planroom]`);
@@ -329,7 +356,17 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     check((await planroomRow(pr2.planroomId)).state === "deleted", "over HTTP: confirmed, the Plan Room is deleted");
     check((await call("POST", "/planrooms/join", { code: pr2.code, identity: "x@firm.example" }, null)).status === 410, "over HTTP: its code answers 410");
 
-    /* ── Email: what went where, observed at the relay; and a refusal ──────── */
+    /* ── Live Rooms & Members tab ──────────────────────────────────────────── */
+    await page.click("#tab-rooms");
+    await page.waitForSelector("#panel-rooms:not(.hidden)");
+    await page.fill("#mId", "member@firm.example");
+    await page.click("#addMemberBtn");
+    await page.waitForSelector("#membersBody code:text('member@firm.example')");
+    check((await call("GET", "/admin/state")).body.members.some((m) => m.id === "member@firm.example"), "over HTTP: member added via Live Rooms & Members tab");
+
+    /* ── Email & Diagnostics: what went where, observed at the relay; and a refusal ── */
+    await page.click("#tab-diagnostics");
+    await page.waitForSelector("#panel-diagnostics:not(.hidden)");
     const mailState = (await call("GET", "/admin/mail")).body;
     check((await page.locator("#mailStatus").innerText()).trim() === mailState.status, `the page shows the server's own mail status line (“${mailState.status}”)`);
     await page.fill("#mailTo", "Probe-Admin@Firm.example");

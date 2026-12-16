@@ -1,8 +1,7 @@
-# Amalgative Server (beta) with Docker Compose. From the REPO ROOT:
+# Amalgative Server (self-hosted, Apache-2.0) with Docker Compose. From the REPO ROOT:
 #   docker compose -f apps/self-hosted/docker-compose.yml up -d --build
 #   docker compose -f apps/self-hosted/docker-compose.yml logs    # host code + admin token, first start only
 #
-# No licence key is needed: this is a beta build, and it prints the date it stops.
 # The first start writes /data/server.env (in the amed-data volume) with a random
 # admin token and host code. Set any variable below in your shell or a .env file
 # beside this one to override it; an EMPTY value leaves server.env's value in force.
@@ -12,7 +11,6 @@ services:
       context: ../..
       dockerfile: apps/self-hosted/Dockerfile
       args:
-        # The release date that starts the 120-day beta window. Empty = the build day.
         AMED_RELEASED: ${AMED_RELEASED:-}
     ports:
       - "8788:8788"
@@ -23,14 +21,14 @@ services:
       AMED_JOIN_CODE: ${AMED_JOIN_CODE:-}
       AMED_ALLOWLIST_ONLY: ${AMED_ALLOWLIST_ONLY:-}
       AMED_MAX_PDF_MB: ${AMED_MAX_PDF_MB:-}
+      # Optional Web PKI CORS relay for Redline Web (/pki/{tsa,ocsp,crl,aia}). Disabled by default.
+      AMED_PKI_RELAY: ${AMED_PKI_RELAY:-}
+      AMED_PKI_RELAY_ORIGIN: ${AMED_PKI_RELAY_ORIGIN:-}
       # Email (optional; all three, or none). A wrong value stops the server at start-up.
       AMED_SMTP_URL: ${AMED_SMTP_URL:-}
       AMED_MAIL_FROM: ${AMED_MAIL_FROM:-}
       # Where recipients reach this server — required for links in mail.
       AMED_PUBLIC_URL: ${AMED_PUBLIC_URL:-}
-      # Keys still work in beta, but none are issued; leave empty.
-      AMED_LICENSE_KEY: ${AMED_LICENSE_KEY:-}
-      AMED_LICENSE_PUBKEY: ${AMED_LICENSE_PUBKEY:-}
     volumes:
       - amed-data:/data
     restart: unless-stopped

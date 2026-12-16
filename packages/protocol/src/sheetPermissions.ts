@@ -274,9 +274,13 @@ export function narrowHistory<T extends { rowId: string; columnId?: string }>(
  * stripped comment op still says that a conversation is happening on a row, and row
  * existence is what §14.2 withholds.
  *
- * ⚠ **No COLUMN axis.** A comment belongs to a row, not a cell, so there is no
- * column to filter on — and reaching for `filterOp` here (which requires one) would
+ * ⚠ **No COLUMN axis for a row's thread.** A comment belongs to a row, not a cell, so there
+ * is no column to filter on — and reaching for `filterOp` here (which requires one) would
  * refuse every comment.
+ *
+ * ⚠⚠ **Except a SHARED SCENARIO's thread** (Sequence 0.6.6, wire 1.4.0) — see
+ * `isScenarioThread`. Its "row" is a thread key, and what it discusses is a copy of every row
+ * AND every column, so it is narrowed on both axes at once: only a full member is sent it.
  */
 export function narrowComments<T>(
   ops: readonly T[],
@@ -287,8 +291,40 @@ export function narrowComments<T>(
     const rowId = rowOf(op);
     if (rowId === undefined) return false;
     if (rowId === null) return true;
+    if (isScenarioThread(rowId)) return seesWholeSheet(grant);
     return allows(grant.rows, rowId);
   });
+}
+
+/**
+ * Is this comment `rowId` a shared scenario's thread rather than a row — Sequence 0.6.6?
+ *
+ * ⚠⚠ **Sequence puts a scenario's conversation in the comment's `rowId`**, as `scenario:<id>` for
+ * the scenario and `scenario:<id>:<rowId>` for one of its tasks (`model/scenarioShare.ts`
+ * `scenarioThreadId`), because the comment op is `.strict()` here and a new field would have every
+ * such comment refused. No real row id collides (they are `row_…`).
+ *
+ * ⚠ **The prefix alone decides, deliberately wider than Sequence's `isScenarioThread`** (which
+ * also wants a non-empty scenario id after it): anything spelled `scenario:` is treated as a
+ * scenario thread here, so a malformed key fails CLOSED — withheld from narrowed readers — rather
+ * than being read as an ordinary row a mention could open.
+ *
+ * ⚠ The row axis alone does not protect it: a reader with every row and SOME columns holds
+ * `rows: ALL`, which "allows" any key — and the thread is about the hidden columns too.
+ */
+export function isScenarioThread(rowId: string | null | undefined): boolean {
+  return typeof rowId === "string" && rowId.startsWith(SCENARIO_THREAD_PREFIX);
+}
+
+/** The prefix of a shared scenario's thread key — Sequence's `THREAD_PREFIX`, byte for byte. */
+export const SCENARIO_THREAD_PREFIX = "scenario:";
+
+/**
+ * Does this grant see the WHOLE sheet — every row and every column? Membership's grant
+ * (`permissionModel.ts`), never a view's. ⚠ Fails closed: `DENY_ALL` answers no.
+ */
+function seesWholeSheet(grant: Grant): boolean {
+  return grant.rows.kind === "all" && grant.columns.kind === "all";
 }
 
 /**
@@ -307,6 +343,10 @@ export function mayCommentWrite(grant: Grant, rowId: string | null | undefined):
   if (!roleCanWrite(grant.role)) return { ok: false, reason: "role" };
   if (rowId === undefined) return { ok: false, reason: "row" };
   if (rowId === null) return { ok: true };
+  // ⚠ A shared scenario's thread (Sequence 0.6.6): only a full member, as `narrowComments` — a
+  // reader who is never sent the thread may not write into it. Refused `row`, the answer a
+  // row-narrowed reader already gets for a key they may not see; it says nothing about columns.
+  if (isScenarioThread(rowId)) return seesWholeSheet(grant) ? { ok: true } : { ok: false, reason: "row" };
   if (!allows(grant.rows, rowId)) return { ok: false, reason: "row" };
   return { ok: true };
 }
@@ -367,17 +407,39 @@ export function filterRoster<T extends RosterEntry>(
 // ---------------------------------------------------------------------------
 
 /**
- * ⚠ The last two reasons are **A5**, not permission — `plan.md` A5, "sync the
- * inputs, never the outputs". They live in this union because a caller handles one
+ * ⚠ `derived-column` and `columns-undeclared` are **A5**, not permission — `plan.md` A5,
+ * "sync the inputs, never the outputs". They live in this union because a caller handles one
  * list of refusals, but they answer a different question: `readonly-column` means
  * *you* may not write this, `derived-column` means *nobody* may. Collapsing them
  * would tell a subcontractor to ask for access to a column no human can edit.
+ *
+ * ⚠ `column-deleted` (wire 1.3.0) is not permission either: the column's winning definition
+ * is a delete, so a value for it has nowhere to live — Sequence's delete takes the column's
+ * values with it. Like A5 it is asked only AFTER every permission gate, so it is only ever
+ * said about a column the writer may see (and has been sent the delete of). A newer add of
+ * the column lifts it. ⚠ Server-side only: the wire carries `reason` as a plain string
+ * (`sheetRefused`), so a client that predates it reads it as an unknown reason, not a bad frame.
+ *
+ * ⚠ `not-sharer` and `too-large` (wire 1.4.0) are about a shared scenario's `scenario` op only:
+ * a write to a scenario somebody ELSE is sharing (or a header naming somebody else as its
+ * sharer), and a single op larger than the room keeps. Both are asked only after the permission
+ * gates (`role`), so a reader who may not know scenarios exist hears `role` and nothing more.
+ * Sequence words both (`offlineChanges.ts` `refusalWords`); server-side strings like the rest.
  */
 export type WriteRefusal =
   | { ok: true }
   | {
       ok: false;
-      reason: "role" | "row" | "column" | "readonly-column" | "derived-column" | "columns-undeclared";
+      reason:
+        | "role"
+        | "row"
+        | "column"
+        | "readonly-column"
+        | "derived-column"
+        | "columns-undeclared"
+        | "column-deleted"
+        | "not-sharer"
+        | "too-large";
     };
 
 /**

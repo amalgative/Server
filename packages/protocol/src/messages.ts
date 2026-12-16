@@ -27,6 +27,7 @@ import {
   DraftTagSchema,
 } from "./draft.ts";
 import { HuddleStateFrameSchema, RoomStateFrameSchema } from "./huddle.ts";
+import { CHAT_BODY_MAX, ChatMessageSchema } from "./chat.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -253,6 +254,21 @@ export const DraftIdReqSchema = z.object({
   t: z.literal("draftIdReq"),
 });
 
+export const ChatSendSchema = z.object({
+  t: z.literal("chatSend"),
+  id: z.string().min(1).max(128),
+  body: z.string().trim().min(1).max(CHAT_BODY_MAX),
+  replyTo: z.string().min(1).max(128).optional(),
+  docId: z.string().min(1).max(64).optional(),
+  page: z.number().int().nonnegative().optional(),
+});
+
+export const ChatHistoryReqSchema = z.object({
+  t: z.literal("chatHistoryReq"),
+  before: z.number().int().nonnegative().optional(),
+  limit: z.number().int().positive().optional(),
+});
+
 export const ClientMsgSchema = z.discriminatedUnion("t", [
   HelloSchema,
   OpMsgSchema,
@@ -264,6 +280,8 @@ export const ClientMsgSchema = z.discriminatedUnion("t", [
   DraftPullSchema,
   DraftBranchMsgSchema,
   DraftIdReqSchema,
+  ChatSendSchema,
+  ChatHistoryReqSchema,
   PresenceMsgSchema,
   PingSchema,
 ]);
@@ -606,6 +624,17 @@ export const DraftRefusedSchema = z.object({
   branch: z.string().optional(),
 });
 
+export const ChatMessageBroadcastSchema = z.object({
+  t: z.literal("chatMessage"),
+  message: ChatMessageSchema,
+});
+
+export const ChatHistorySchema = z.object({
+  t: z.literal("chatHistory"),
+  messages: z.array(ChatMessageSchema),
+  hasMore: z.boolean(),
+});
+
 export const ServerMsgSchema = z.discriminatedUnion("t", [
   WelcomeSchema,
   DraftLogSchema,
@@ -619,6 +648,8 @@ export const ServerMsgSchema = z.discriminatedUnion("t", [
   CommentRefusedSchema,
   SheetHistorySchema,
   PresenceBroadcastSchema,
+  ChatMessageBroadcastSchema,
+  ChatHistorySchema,
   PongSchema,
   ErrorSchema,
   /*

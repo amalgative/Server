@@ -82,6 +82,11 @@ export class RoomManager {
     }
   }
 
+  /** Expose the backing persistence store for capability checks (e.g., chat). */
+  getPersistence(): RoomPersistence {
+    return this.store;
+  }
+
   /** Get (or create + hydrate) a room. */
   async get(roomId: string): Promise<Room> {
     const existing = this.rooms.get(roomId);

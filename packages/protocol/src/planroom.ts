@@ -11,10 +11,9 @@
  *
  * Every Plan Room record is **server-authored** — versions, check-outs, the invite list —
  * and rendered by Redline. Coupling (11)'s direction: a change starts HERE, lands, is
- * PUSHED, and only then is mirrored in Redline (`src/ipc/planroomProtocol.ts`, not yet
- * written). ⚠ **No `vendorDrift` entry yet**: a drift test written before the mirror
- * exists can only skip, and the family's gate fails on a skip. It lands WITH the mirror.
- * Its own `PLANROOM_SCHEMA_VERSION`.
+ * PUSHED, and only then is mirrored in Redline (`src/ipc/planroomProtocol.ts`). Both sides
+ * guard the coupling with drift tests (`vendorDrift.test.ts` here and `planroomDrift.test.ts`
+ * there) under `PLANROOM_SCHEMA_VERSION`.
  *
  * ⚠ **Two disciplines, as `huddleProtocol.ts` on Redline's side already expects:**
  * REQUEST schemas are `.strict()` (a field the server does not know is a refusal, never

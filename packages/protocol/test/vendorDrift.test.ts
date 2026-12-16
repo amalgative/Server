@@ -107,6 +107,26 @@ import {
   DraftLogEntrySchema,
   DraftTableRecordSchema,
 } from "../src/draft.ts";
+import {
+  DOCUMENT_STATUSES,
+  HUDDLE_ACTIONS,
+  HUDDLE_ERROR_CODES,
+  HUDDLE_INVITE_ROLES,
+  HUDDLE_MODES,
+  HUDDLE_ROLES,
+  HUDDLE_SCHEMA_VERSION,
+  HUDDLE_STATES,
+} from "../src/huddle.ts";
+import {
+  LOCK_MODES,
+  PLANROOM_ACTIONS,
+  PLANROOM_INVITE_ROLES,
+  PLANROOM_JOIN_REFUSALS,
+  PLANROOM_MODES,
+  PLANROOM_ROLES,
+  PLANROOM_SCHEMA_VERSION,
+  PLANROOM_STATES,
+} from "../src/planroom.ts";
 
 
 /**
@@ -205,6 +225,30 @@ test("⚠⚠ (2) `entityKey` and the sheet version have not drifted from Manage'
   assert.ok(
     src.includes("`${op.rowId}:${op.columnId}`"),
     "Manage no longer spells the cell entity key `${op.rowId}:${op.columnId}`",
+  );
+  // ⚠ Wire 1.1.0's calendar key, the same hazard: diverge and one person's calendar is two
+  // entities, so a later write on one side fails to replace the earlier one on the other.
+  assert.ok(
+    src.includes("`resourceCalendar:${op.resourceId}`"),
+    "Sequence no longer spells the calendar entity key `resourceCalendar:${op.resourceId}`",
+  );
+  // ⚠ Wire 1.2.0's recurrence key, the same hazard: diverge and one task's pattern is two
+  // entities, so a stopped pattern on one side keeps repeating on the other.
+  assert.ok(
+    src.includes("`recurrence:${op.rowId}`"),
+    "Sequence no longer spells the recurrence entity key `recurrence:${op.rowId}`",
+  );
+  // ⚠ Wire 1.3.0's column key, the same hazard: diverge and one column is two entities, so a
+  // delete on one side leaves the column alive on the other and an older add beats the delete.
+  assert.ok(
+    src.includes("`column:${op.columnId}`"),
+    "Sequence no longer spells the column entity key `column:${op.columnId}`",
+  );
+  // ⚠ Wire 1.4.0's scenario key, per PART, the same hazard: diverge and one part is two entities,
+  // so an unshare on one side leaves the scenario shared on the other and an older share beats it.
+  assert.ok(
+    src.includes("`scenario:${op.scenarioId}:${op.part}`"),
+    "Sequence no longer spells the scenario entity key `scenario:${op.scenarioId}:${op.part}`",
   );
   assert.ok(
     src.includes(`WIRE_SCHEMA_VERSION = "${SHEET_SCHEMA_VERSION}"`),
@@ -607,4 +651,83 @@ test("⚠ (10) the trunk, and the version stamp — the WEAKEST of these checks"
     `Draft's \`DRAFT_SCHEMA_VERSION\` no longer matches this repo's (${DRAFT_SCHEMA_VERSION}) — ` +
       "one side of the pair was bumped and the other was not",
   );
+});
+
+// ---------------------------------------------------------------------------
+// (11) & (12) Redline's HUDDLE & PLAN ROOM mirrors — THIS repo owns both
+// ---------------------------------------------------------------------------
+
+function extractConstList(src: string, name: string): string[] | null {
+  const bare = decommented(src);
+  const m = new RegExp(`export const ${name}\\s*=\\s*\\[([\\s\\S]*?)\\]\\s*as const;`).exec(bare);
+  if (!m) return null;
+  return [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => x[1]!);
+}
+
+function extractActionMap(src: string, name: string): Record<string, string> | null {
+  const bare = decommented(src);
+  const m = new RegExp(`export const ${name}\\s*=\\s*\\{([\\s\\S]*?)\\}\\s*as const`).exec(bare);
+  if (!m) return null;
+  return Object.fromEntries([...m[1]!.matchAll(/(\w+)\s*:\s*"(\w+)"/g)].map((x) => [x[1]!, x[2]!]));
+}
+
+const REDLINE_HUDDLE = "amalgative_redline/src/ipc/huddleProtocol.ts";
+const REDLINE_PLANROOM = "amalgative_redline/src/ipc/planroomProtocol.ts";
+
+test("⚠⚠ (11) Redline's mirrored Huddle protocol matches this repo's schema, enums, and action table", (t) => {
+  const src = readSibling(REDLINE_HUDDLE);
+  if (src === null) return t.skip(`Redline checkout not present at ${sibling(REDLINE_HUDDLE)}`);
+
+  assert.ok(
+    src.includes(`HUDDLE_SCHEMA_VERSION = "${HUDDLE_SCHEMA_VERSION}"`),
+    `Redline's HUDDLE_SCHEMA_VERSION no longer matches this repo's (${HUDDLE_SCHEMA_VERSION})`,
+  );
+
+  const enumPairs: [string, readonly string[]][] = [
+    ["HUDDLE_STATES", HUDDLE_STATES],
+    ["HUDDLE_INVITE_ROLES", HUDDLE_INVITE_ROLES],
+    ["HUDDLE_ROLES", HUDDLE_ROLES],
+    ["DOCUMENT_STATUSES", DOCUMENT_STATUSES],
+    ["HUDDLE_MODES", HUDDLE_MODES],
+    ["HUDDLE_ERROR_CODES", HUDDLE_ERROR_CODES],
+  ];
+  for (const [name, ours] of enumPairs) {
+    const theirs = extractConstList(src, name);
+    assert.ok(theirs, `could not find Redline's ${name} — the pattern has gone blind`);
+    assert.deepEqual(theirs, [...ours], `Redline's ${name} has drifted from this repo's`);
+  }
+
+  const actions = extractActionMap(src, "HUDDLE_ACTIONS");
+  assert.ok(actions, "could not find Redline's HUDDLE_ACTIONS — the pattern has gone blind");
+  assert.ok(Object.keys(actions!).length >= 10, `only ${Object.keys(actions!).length} Huddle actions parsed`);
+  assert.deepEqual(actions, { ...HUDDLE_ACTIONS }, "Redline's HUDDLE_ACTIONS has drifted from this repo's");
+});
+
+test("⚠⚠ (12) Redline's mirrored Plan Room protocol matches this repo's schema, enums, and action table", (t) => {
+  const src = readSibling(REDLINE_PLANROOM);
+  if (src === null) return t.skip(`Redline checkout not present at ${sibling(REDLINE_PLANROOM)}`);
+
+  assert.ok(
+    src.includes(`PLANROOM_SCHEMA_VERSION = "${PLANROOM_SCHEMA_VERSION}"`),
+    `Redline's PLANROOM_SCHEMA_VERSION no longer matches this repo's (${PLANROOM_SCHEMA_VERSION})`,
+  );
+
+  const enumPairs: [string, readonly string[]][] = [
+    ["PLANROOM_STATES", PLANROOM_STATES],
+    ["PLANROOM_INVITE_ROLES", PLANROOM_INVITE_ROLES],
+    ["PLANROOM_ROLES", PLANROOM_ROLES],
+    ["PLANROOM_MODES", PLANROOM_MODES],
+    ["LOCK_MODES", LOCK_MODES],
+    ["PLANROOM_JOIN_REFUSALS", PLANROOM_JOIN_REFUSALS],
+  ];
+  for (const [name, ours] of enumPairs) {
+    const theirs = extractConstList(src, name);
+    assert.ok(theirs, `could not find Redline's ${name} — the pattern has gone blind`);
+    assert.deepEqual(theirs, [...ours], `Redline's ${name} has drifted from this repo's`);
+  }
+
+  const actions = extractActionMap(src, "PLANROOM_ACTIONS");
+  assert.ok(actions, "could not find Redline's PLANROOM_ACTIONS — the pattern has gone blind");
+  assert.ok(Object.keys(actions!).length >= 15, `only ${Object.keys(actions!).length} Plan Room actions parsed`);
+  assert.deepEqual(actions, { ...PLANROOM_ACTIONS }, "Redline's PLANROOM_ACTIONS has drifted from this repo's");
 });

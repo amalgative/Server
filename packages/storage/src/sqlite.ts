@@ -25,6 +25,7 @@ import {
   type PublishedLink,
   type PublishedArtifact,
   type HistoryEntry,
+  type ChatMessage,
   isWithinFolder,
   parentFolder,
   planroomControlRoom,
@@ -32,6 +33,7 @@ import {
   planroomLinkPrefix,
 } from "@amalgative/protocol";
 import type { DraftStore, RoomStore } from "./store.ts";
+import { CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
 import {
   huddleBlobPrefix,
   huddleControlRoom,
@@ -95,7 +97,7 @@ export interface MemberRecord {
 }
 
 export class SqliteStore
-  implements RoomStore, DraftStore, PermissionStore, PublishedLinkStore, PublishedArtifactStore, SheetHistoryStore, HuddleStore, PlanroomStore
+  implements RoomStore, DraftStore, PermissionStore, PublishedLinkStore, PublishedArtifactStore, SheetHistoryStore, HuddleStore, PlanroomStore, ChatStore
 {
   private readonly db: DatabaseSync;
 
@@ -403,6 +405,18 @@ export class SqliteStore
         at          INTEGER NOT NULL,
         UNIQUE (huddle_id, round, doc_id)
       );
+      CREATE TABLE IF NOT EXISTS room_chat (
+        id          TEXT PRIMARY KEY,
+        room_id     TEXT NOT NULL,
+        sender      TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        body        TEXT NOT NULL,
+        at          INTEGER NOT NULL,
+        reply_to    TEXT,
+        doc_id      TEXT,
+        page        INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_room_chat_room_at ON room_chat (room_id, at);
     `);
     /* ⚠ A database created by an earlier build of this branch has `huddles` without the
        column; CREATE IF NOT EXISTS does not add it. Idempotent: checked, then added once. */
@@ -995,7 +1009,7 @@ export class SqliteStore
     }
     /* A room's snapshot, its op log, and anything else keyed by the room — a Huddle's
        rooms are its own, so nothing under these ids may outlive it. */
-    for (const table of ["rooms", "oplog", "sheet_history", "draft_log", "draft_state"]) {
+    for (const table of ["rooms", "oplog", "sheet_history", "draft_log", "draft_state", "room_chat"]) {
       this.db
         .prepare(`DELETE FROM ${table} WHERE room_id = ? OR substr(room_id, 1, ?) = ?`)
         .run(control, docPrefix.length, docPrefix);
@@ -1245,7 +1259,7 @@ export class SqliteStore
       this.db.prepare(`DELETE FROM ${table} WHERE planroom_id = ? AND file_id = ?`).run(planroomId, fileId);
     }
     const room = planroomFileRoom(planroomId, fileId);
-    for (const table of ["rooms", "oplog", "sheet_history", "draft_log", "draft_state"]) {
+    for (const table of ["rooms", "oplog", "sheet_history", "draft_log", "draft_state", "room_chat"]) {
       this.db.prepare(`DELETE FROM ${table} WHERE room_id = ?`).run(room);
     }
     /* Its share links — by exact target prefix via substr, never LIKE (`_` is a wildcard). */
@@ -1489,7 +1503,7 @@ export class SqliteStore
       }
       const control = planroomControlRoom(planroomId);
       const docPrefix = `doc:${planroomId}/`;
-      for (const table of ["rooms", "oplog", "sheet_history", "draft_log", "draft_state"]) {
+      for (const table of ["rooms", "oplog", "sheet_history", "draft_log", "draft_state", "room_chat"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE room_id = ? OR substr(room_id, 1, ?) = ?`).run(control, docPrefix.length, docPrefix);
       }
       this.dropLinksWithPrefixNow(planroomLinkPrefix(planroomId));
@@ -1505,6 +1519,55 @@ export class SqliteStore
         .run(planroomId, at, by, "delete", JSON.stringify({ released: released.length }));
       return released;
     });
+  }
+
+  async appendChatMessage(msg: ChatMessage): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO room_chat (id, room_id, sender, sender_name, body, at, reply_to, doc_id, page)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        msg.id,
+        msg.room,
+        msg.sender,
+        msg.senderName,
+        msg.body,
+        msg.at,
+        msg.replyTo ?? null,
+        msg.docId ?? null,
+        msg.page ?? null,
+      );
+  }
+
+  async listChatMessages(
+    room: string,
+    opts?: { before?: number; limit?: number },
+  ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+    const limit = Math.max(1, Math.min(opts?.limit ?? 100, CHAT_PAGE_MAX));
+    const rows = (
+      opts?.before !== undefined
+        ? this.db
+            .prepare(
+              "SELECT id, room_id, sender, sender_name, body, at, reply_to, doc_id, page FROM room_chat WHERE room_id = ? AND at < ? ORDER BY at DESC LIMIT ?",
+            )
+            .all(room, opts.before, limit + 1)
+        : this.db
+            .prepare(
+              "SELECT id, room_id, sender, sender_name, body, at, reply_to, doc_id, page FROM room_chat WHERE room_id = ? ORDER BY at DESC LIMIT ?",
+            )
+            .all(room, limit + 1)
+    ) as ChatRow[];
+    const hasMore = rows.length > limit;
+    const sliced = hasMore ? rows.slice(0, limit) : rows;
+    return {
+      messages: sliced.reverse().map(chatFromRow),
+      hasMore,
+    };
+  }
+
+  async deleteRoomChat(room: string): Promise<void> {
+    this.db.prepare("DELETE FROM room_chat WHERE room_id = ?").run(room);
   }
 
   async close(): Promise<void> {
@@ -1606,5 +1669,31 @@ function markupSetFromRow(r: MarkupSetRow): PlanroomMarkupSetRecord {
   return {
     id: r.id, planroomId: r.planroom_id, fileId: r.file_id, version: r.version, name: r.name, huddleId: r.huddle_id,
     round: r.round, docId: r.doc_id, markups: r.markups, at: r.at,
+  };
+}
+
+type ChatRow = {
+  id: string;
+  room_id: string;
+  sender: string;
+  sender_name: string;
+  body: string;
+  at: number;
+  reply_to: string | null;
+  doc_id: string | null;
+  page: number | null;
+};
+
+function chatFromRow(r: ChatRow): ChatMessage {
+  return {
+    id: r.id,
+    room: r.room_id,
+    sender: r.sender,
+    senderName: r.sender_name,
+    body: r.body,
+    at: r.at,
+    ...(r.reply_to !== null ? { replyTo: r.reply_to } : {}),
+    ...(r.doc_id !== null ? { docId: r.doc_id } : {}),
+    ...(r.page !== null ? { page: r.page } : {}),
   };
 }

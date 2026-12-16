@@ -60,8 +60,10 @@ import {
   RetentionDaysSchema,
   HuddleDocIdSchema,
   JoinHuddleRequestSchema,
+  HuddleChatPostRequestSchema,
   mayTake,
   parseRoomId,
+  type ChatMessage,
   type ErrorCode,
   huddleIdOfRoom,
   huddleRoleToManageRole,
@@ -78,7 +80,9 @@ import {
   type WireRole,
 } from "@amalgative/protocol";
 import {
+  hasChatStore,
   huddleBlobPrefix,
+  huddleControlRoom,
   huddleDocumentRoom,
   huddleLinkPrefix,
   isRoomOfHuddle,
@@ -853,6 +857,16 @@ export function createHuddleService(deps: HuddleServiceDeps) {
   async function writeGate(room: string, kind: string = "op", context?: unknown): Promise<{ code: ErrorCode; message: string } | null> {
     const huddleId = huddleIdOfRoom(room);
     if (!huddleId) return null;
+    if (kind === "chatSend") {
+      const h = await deps.store.getHuddle(huddleId);
+      if (!h || h.state === "purged") return { code: "huddle_purged", message: "this Huddle no longer exists" };
+      if (h.state !== "open") return { code: "huddle_finished", message: "this Huddle is finished — chat is closed" };
+      if (isHuddleContext(context)) {
+        const role = await currentRole(h, context.identity, context.role === "host");
+        if (!role) return { code: "unauthorized", message: "you are no longer in this Huddle" };
+      }
+      return null;
+    }
     const r = parseRoomId(room);
     if (r?.scope !== "doc") return { code: "unauthorized", message: "a Huddle's control room carries no markups" };
     /* ⚠ A Huddle document room is a MARKUP room. Sheet rows, comments and Draft geometry
@@ -1581,11 +1595,54 @@ export function createHuddleService(deps: HuddleServiceDeps) {
     return { identity: id, code };
   }
 
+  /** List Huddle control-room chat messages (`open`, `finishing`, or `finished`). */
+  async function listChat(a: { huddleId: string; authorization?: string; before?: number; limit?: number }): Promise<Reply> {
+    const auth = await bearer(a.authorization, a.huddleId);
+    if (!auth.ok) return { status: auth.status, body: { reason: auth.reason } };
+    const h = await deps.store.getHuddle(a.huddleId);
+    if (!h) return { status: 404, body: { reason: "no such Huddle" } };
+    if (h.state === "purged") return { status: 410, body: { reason: "purged" } };
+    if (!hasChatStore(deps.store)) return { status: 200, body: { messages: [], hasMore: false } };
+    const page = await deps.store.listChatMessages(huddleControlRoom(h.id), { before: a.before, limit: a.limit });
+    return { status: 200, body: page };
+  }
+
+  /** Post a chat message to an open Huddle and fan it out to live control-room peers. */
+  async function postChat(a: { huddleId: string; authorization?: string; body: unknown }): Promise<Reply> {
+    const auth = await bearer(a.authorization, a.huddleId);
+    if (!auth.ok) return { status: auth.status, body: { reason: auth.reason } };
+    const h = await deps.store.getHuddle(a.huddleId);
+    if (!h) return { status: 404, body: { reason: "no such Huddle" } };
+    if (h.state === "purged") return { status: 410, body: { reason: "purged" } };
+    if (h.state !== "open") return { status: 409, body: { reason: "chat is closed — this Huddle is finished" } };
+    const req = HuddleChatPostRequestSchema.safeParse(a.body);
+    if (!req.success) return { status: 400, body: { reason: "message body must be 1–4000 characters" } };
+    const msg: ChatMessage = {
+      id: req.data.id ?? random(12).toString("hex"),
+      room: huddleControlRoom(h.id),
+      sender: auth.claims.identity,
+      senderName: auth.claims.identity,
+      body: req.data.body,
+      at: now(),
+      ...(req.data.replyTo !== undefined ? { replyTo: req.data.replyTo } : {}),
+      ...(req.data.docId !== undefined ? { docId: req.data.docId } : {}),
+      ...(req.data.page !== undefined ? { page: req.data.page } : {}),
+    };
+    if (hasChatStore(deps.store)) {
+      await deps.store.appendChatMessage(msg);
+    }
+    for (const sub of controlSubs.get(h.id) ?? []) {
+      sub.send({ t: "chatMessage", message: msg });
+    }
+    return { status: 201, body: { message: msg } };
+  }
+
   return {
     create, join, admitToRoom, onJoin, onActivity, writeGate, writeGateNow, putDocument, getDocument, updateDocument, addHost, shutdown,
     finish, cancel, putArtifact, complete, reopen, remove, setRetention, getFinal,
     mintLinks, listLinks, revokeLink, resolveDownload,
     listInvites, putInvite, removeInvite, setMode, setPresenter, presenterAt, follow,
+    listChat, postChat,
     setVerification, warnPurges, adminList, adminRekey, adminRemove,
   };
 }

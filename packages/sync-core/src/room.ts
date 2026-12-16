@@ -21,6 +21,10 @@ import type {
   ServerMsg,
   CellOp,
   RowOp,
+  ResourceCalendarOp,
+  RecurrenceOp,
+  ColumnOp,
+  ScenarioOp,
   SheetOp,
   CommentOp,
   CommentPostOp,
@@ -31,6 +35,7 @@ import type {
 } from "@amalgative/protocol";
 import {
   DENY_ALL,
+  allows,
   entityKey,
   commentEntityKey,
   narrowComments,
@@ -157,6 +162,171 @@ function roleMayWrite(grant: Grant): boolean {
   return roleCanWrite(grant.role);
 }
 
+/**
+ * May this reader know anybody's resource calendar at all — Sequence §4.1, wire 1.1.0?
+ *
+ * ⚠⚠ **Only a reader who sees the WHOLE sheet: every row, and the team.** A calendar sits on no
+ * row, so the row gate every other sheet op passes through cannot be asked about it — and what
+ * it carries is a named person's working days and leave, which moves the dates of every task
+ * they drive, including rows a dynamic-view recipient was never shown. §14.2 promises such a
+ * recipient never sees "the other rows … or each other"; a colleague's leave is both. So a
+ * narrowed grant is neither sent a calendar nor allowed to write one, and the test is the two
+ * facts only MEMBERSHIP produces (`permissionModel.ts`'s member grant: `rows: ALL`,
+ * `seesRoster: true`) — never the role, which a view recipient can also hold as `editor`.
+ *
+ * ⚠ **Fails closed**: `DENY_ALL` answers no, so a member nobody granted sees no calendars.
+ */
+function mayKnowCalendars(grant: Grant): boolean {
+  return grant.rows.kind === "all" && grant.seesRoster;
+}
+
+/**
+ * May this reader know a recurring task's pattern — Sequence 0.6.5, wire 1.2.0?
+ *
+ * ⚠⚠ **The row rule, and then the rest of the series.** A pattern is ABOUT its summary row, so a
+ * reader who may not see that row is never told it — the rule every row op follows. But the row
+ * rule is not enough on its own, because the value is not narrowable: it lists the OCCURRENCE row
+ * ids and restates their dates, duration and count, and the server passes it through unparsed. A
+ * dynamic view's rows are matched one by one on their own cells (`matchingRowIds`, no hierarchy),
+ * so a recipient who sees the summary routinely does not see every occurrence — and the pattern
+ * would tell them those rows exist and when they fall, which is what §14.2 withholds. Columns the
+ * same: the pattern restates the Start and Duration a column-narrowed view may hide.
+ *
+ * So the test is: every row (which includes the summary) and every column. Only membership
+ * issues that (`permissionModel.ts`'s member grant). ⚠ Unlike `mayKnowCalendars` the roster is
+ * NOT asked: a pattern is about rows, not people.
+ *
+ * ⚠ **Gated on the GRANT, never on the value**, deliberately. Asking "are all of THIS pattern's
+ * occurrences visible" would let one version through and withhold the next, leaving the reader
+ * holding a stale pattern the room no longer has — a disagreement nothing would ever repair.
+ *
+ * What a narrowed reader loses: the repeat mark and the pattern editor. Every occurrence they
+ * may see still reaches them as an ordinary row with its cells, which is Sequence's own
+ * degradation for a peer that cannot read the kind. ⚠ Fails closed: `DENY_ALL` answers no.
+ */
+function mayKnowRecurrences(grant: Grant): boolean {
+  return grant.rows.kind === "all" && grant.columns.kind === "all";
+}
+
+/**
+ * May this grant WRITE a column definition — Sequence 0.6.5, wire 1.3.0?
+ *
+ * ⚠⚠ **Full members only: every row and every column** — `mayKnowRecurrences`' test, for a
+ * different reason. Reading a column is narrowed per column (`Room.narrow`), but WRITING one
+ * changes the sheet for everybody: a retype re-reads every row's value, a column formula computes
+ * on every row (§3.6, including `CHILDREN()` over rows the writer may not see), a delete takes
+ * every row's value with it, and `after` places the column among columns a column-narrowed writer
+ * was never shown. None of that can be narrowed to the writer's view, so a dynamic-view recipient
+ * — even one holding `editor` — may not do it.
+ *
+ * ⚠ The role is asked separately (`roleMayWrite`), and a refusal for either says `role`: the
+ * writer lacks the standing to change the sheet's structure, and the reason says only that.
+ * ⚠ Fails closed: `DENY_ALL` answers no.
+ */
+function mayWriteColumns(grant: Grant): boolean {
+  return grant.rows.kind === "all" && grant.columns.kind === "all";
+}
+
+/**
+ * May this reader know a shared scenario — Sequence 0.6.6, wire 1.4.0? And, with a writing role,
+ * write one?
+ *
+ * ⚠⚠ **Full members only: every row and every column**, read AND write. A scenario is a COPY of the
+ * schedule — every row, every column, the settings and the patterns — passed through as an opaque
+ * value the server cannot narrow, so a reader narrowed on EITHER axis would be handed exactly what
+ * §14.2 withholds from them. So it is withheld whole, by every path (`narrow`, which the live
+ * fan-out, the reconnect delta and the welcome all run), and a write from such a grant is refused
+ * `role`. Its conversation follows the same rule (`narrowComments`).
+ *
+ * ⚠ Reading does not ask the role: a viewer member sees the whole schedule, so they may see a
+ * colleague's scenario too. ⚠ The roster is not asked (unlike calendars): a scenario is about rows.
+ * ⚠ Fails closed: `DENY_ALL` answers no.
+ */
+function mayKnowScenarios(grant: Grant): boolean {
+  return grant.rows.kind === "all" && grant.columns.kind === "all";
+}
+
+/**
+ * Sequence's `identityOf` (`src/sync/client.ts`), byte for byte: the person an `author` names — the
+ * text before its LAST `#`, which is the per-session suffix (`<identity>#<session>`). An author with
+ * no `#`, or one only at the start, is the identity whole.
+ */
+export function identityOf(author: string): string {
+  const at = author.lastIndexOf("#");
+  return at > 0 ? author.slice(0, at) : author;
+}
+
+/**
+ * The most one `scenario` op may weigh, serialised, before the room refuses it `too-large`.
+ *
+ * ⚠ Sequence never sends a part over 256 KiB (`SCENARIO_OP_MAX_BYTES`, half the frame limit), so
+ * this never refuses a Sequence write. It caps what the room is asked to KEEP: a winning part is
+ * held in memory, persisted with the room and served in every full member's welcome, so a write
+ * that only just fits the socket's 512 KiB `maxPayload` is not one to keep. 448 KiB leaves the
+ * frame's own envelope room under that limit. Measured on the op as received, in UTF-8 bytes.
+ */
+export const SCENARIO_OP_REFUSE_BYTES = 448 * 1024;
+
+/** UTF-8 length of a string without allocating it — Sequence's `utf8Bytes`. */
+function utf8Bytes(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+/** Kinds that travel in a frame of their own — `sheetOpFrames`. */
+function travelsAlone(op: SheetOp): op is ResourceCalendarOp | RecurrenceOp | ScenarioOp {
+  return op.kind === "resourceCalendar" || op.kind === "recurrence" || op.kind === "scenario";
+}
+
+/**
+ * Split sheet ops into the frames they travel in: every `column` op in ONE frame FIRST, then
+ * everything else but calendars, recurrences and scenarios in ONE frame, in order, then each
+ * `resourceCalendar`, `recurrence` and `scenario` op in a frame of its OWN, in the order they came —
+ * `[columns?, rest?, ...alone]`.
+ *
+ * ⚠⚠ **A scenario part (wire 1.4.0) alone, for two reasons at once** — Sequence's `travelsAlone`: a
+ * peer that predates the kind drops the whole frame naming it, and a part can weigh 256 KiB, so two
+ * in one frame could pass the 512 KiB frame limit, over which a socket is CLOSED rather than told.
+ *
+ * ⚠⚠ **Columns first (wire 1.3.0), and apart, mirroring Sequence's `sendSheetFrames`.** First,
+ * because a column must reach a reader before the cells written to it — on a live fan-out and in
+ * the reconnect delta alike, where a delete is then known before its cells are offered. Apart,
+ * because a peer that predates the kind drops the whole frame naming it, and must keep every row
+ * and cell. All of a batch's columns share one frame, in order, so a column placed `after` another
+ * added in the same batch arrives behind it.
+ *
+ * ⚠⚠ **This is the compatibility rule for wire 1.1.0, and it is Sequence's rule mirrored**
+ * (`transport.ts` `sendSheetFrames`). A Sequence build that predates the kind validates a
+ * `sheetOp` frame with a discriminated union that does not know it, so the WHOLE frame fails
+ * and is dropped — with every cell and row inside it. Kept apart, an older client loses the
+ * calendar it could not have applied anyway, and nothing else. The reconnect delta is where
+ * this bites: it gathers every missed op into one array, and a client that was offline for an
+ * afternoon would otherwise lose the afternoon over one person's leave.
+ *
+ * ⚠ Empty frames are never produced — an empty `sheetOp` still says "something changed".
+ */
+export function sheetOpFrames(ops: readonly SheetOp[]): SheetOp[][] {
+  // ⚠ Wire 1.2.0's `recurrence` follows the same rule, mirroring Sequence's `sendSheetFrames`.
+  // It also lands the pattern AFTER the occurrence rows and cells it describes.
+  const columns = ops.filter((op) => op.kind === "column");
+  const rest = ops.filter((op) => op.kind !== "column" && !travelsAlone(op));
+  const alone = ops.filter(travelsAlone);
+  return [
+    ...(columns.length > 0 ? [columns] : []),
+    ...(rest.length > 0 ? [rest] : []),
+    ...alone.map((op) => [op]),
+  ];
+}
+
 /** Result of a join: either a full snapshot (fresh/gap-too-old) or a delta. */
 export type JoinResult =
   | { kind: "welcome"; snapshot: RoomSnapshot; members: Member[]; clock: number }
@@ -169,7 +339,23 @@ export class Room {
 
   private readonly lamport = new Lamport();
   private clock = 0;
-  private oldestClock = 1; // clock of the oldest op still in the log
+  /**
+   * One past the clock of the newest op either log has FORGOTTEN — so a reconnect whose `since` is
+   * at least `oldestClock - 1` is answered completely by the logs, and any older `since` gets a full
+   * snapshot (`join`).
+   *
+   * ⚠⚠ **The invariant: every op with a clock above `oldestClock - 1` that a reconnecting client
+   * still needs is in `oplog` or `sheetOplog`.** Both logs must move it when they trim
+   * (`forgetThrough`). Until 2026-10-21 only the markup log did, so a sheet room never moved it off
+   * its starting value: after `oplogLimit` sheet ops, a client reconnecting from before the trimmed
+   * entries was sent a DELTA silently missing them — and, believing itself caught up, never asked
+   * for anything else.
+   *
+   * ⚠ Only ever moves FORWARD (two logs share it), and it is about what was dropped, not about the
+   * oldest entry left: a clock with no entry (a comment ticks the clock and logs nothing) is not a
+   * gap in coverage.
+   */
+  private oldestClock = 1;
 
   /**
    * Markups, as a scoped entity-keyed LWW collection (scope = docId).
@@ -202,6 +388,58 @@ export class Room {
    */
   private readonly sheetCells = new LwwCollection<CellOp>();
   private readonly sheetRows = new LwwCollection<RowOp>();
+  /**
+   * Each person's own calendar per sheet — Sequence §4.1, wire 1.1.0. The winning
+   * `resourceCalendar` op per `(sheetId, resourceId)`.
+   *
+   * ⚠ **A THIRD collection, for the reason rows and cells are two.** The vendored key is
+   * `resourceCalendar:<resourceId>`, and a row id may itself be that string; sharing `sheetRows`
+   * would let a contrived row and a calendar overwrite each other. The key is byte-for-byte
+   * Sequence's and cannot be changed to dodge it.
+   *
+   * ⚠ **A removal is a PUT of `value: null`, never a tombstone.** Sequence's op says "null
+   * removes the calendar" and races like any write, so the removal is the winning value — kept,
+   * persisted and served, so a joiner learns the calendar is gone. A tombstone would be swept
+   * after the grace window and a late, older set would then bring the calendar back.
+   */
+  private readonly sheetCalendars = new LwwCollection<ResourceCalendarOp>();
+  /**
+   * Each recurring task's pattern per sheet — Sequence 0.6.5, wire 1.2.0. The winning
+   * `recurrence` op per `(sheetId, summary rowId)`.
+   *
+   * ⚠ **A fourth collection, for `sheetCalendars`' reason**: the key is `recurrence:<rowId>`,
+   * and a row id may be that string (and a cell key `<rowId>:<columnId>` may spell it too).
+   *
+   * ⚠ **A removal is a PUT of `value: null`, never a tombstone** — same reason as calendars: a
+   * late, older set must not bring a stopped pattern back once a tombstone is swept.
+   */
+  private readonly sheetRecurrences = new LwwCollection<RecurrenceOp>();
+  /**
+   * Each column's shared definition per sheet — Sequence 0.6.5's live column sync, wire 1.3.0.
+   * The winning `column` op per `(sheetId, columnId)`.
+   *
+   * ⚠ **A fifth collection, for `sheetCalendars`' reason**: the key is `column:<columnId>`, and a
+   * row id may be that string (and a cell key `<rowId>:<columnId>` spells it for row `column`).
+   * ⚠ Not named `sheetColumns`: that is the A5 declaration frame (`setDerivedColumns`), a
+   * different thing.
+   *
+   * ⚠ **A delete is a PUT of `value: null`, never a tombstone** — a late, older add must not bring
+   * a deleted column back once a tombstone is swept. Kept forever, like a calendar's removal.
+   */
+  private readonly sheetColumnDefs = new LwwCollection<ColumnOp>();
+  /**
+   * Each shared scenario's PARTS per sheet — Sequence 0.6.6, wire 1.4.0. The winning `scenario` op
+   * per `(sheetId, scenarioId:part)`; part 0 is the header.
+   *
+   * ⚠ **A sixth collection, for `sheetCalendars`' reason**: the key is `scenario:<id>:<part>`, and a
+   * row id may be that string (and a cell key `<rowId>:<columnId>` spells it for row `scenario:<id>`).
+   *
+   * ⚠ **A `null` is a PUT, never a tombstone, and is never swept** — a null header is a scenario
+   * UNSHARED, a null row part is rows cleared. Kept as the winner so a joiner learns the unshare and
+   * a late, older share cannot bring the scenario back. A null is a few dozen bytes; the parts that
+   * weigh are the live ones, at most one per entity.
+   */
+  private readonly sheetScenarios = new LwwCollection<ScenarioOp>();
 
   /**
    * §13.1's comments — `amalgative_manage` D18.
@@ -399,9 +637,44 @@ export class Room {
           (op) => [entityKey(op).id, { value: op, stamp: { ts: op.ts, author: op.author } }] as const,
         ),
       );
+      // Wire 1.1.0's calendars, when the snapshot has any — absent in one persisted before
+      // the kind existed, which is why the key is optional.
+      const calendars = state.calendars ?? [];
+      this.sheetCalendars.hydrate(
+        sheetId,
+        calendars.map(
+          (op) => [entityKey(op).id, { value: op, stamp: { ts: op.ts, author: op.author } }] as const,
+        ),
+      );
+      // Wire 1.2.0's recurrences, likewise optional.
+      const recurrences = state.recurrences ?? [];
+      this.sheetRecurrences.hydrate(
+        sheetId,
+        recurrences.map(
+          (op) => [entityKey(op).id, { value: op, stamp: { ts: op.ts, author: op.author } }] as const,
+        ),
+      );
+      // Wire 1.3.0's column definitions, likewise optional — deletes (`value: null`) included.
+      const columns = state.columns ?? [];
+      this.sheetColumnDefs.hydrate(
+        sheetId,
+        columns.map(
+          (op) => [entityKey(op).id, { value: op, stamp: { ts: op.ts, author: op.author } }] as const,
+        ),
+      );
+      // Wire 1.4.0's shared scenarios, likewise optional — null headers and null parts included.
+      const scenarios = state.scenarios ?? [];
+      this.sheetScenarios.hydrate(
+        sheetId,
+        scenarios.map(
+          (op) => [entityKey(op).id, { value: op, stamp: { ts: op.ts, author: op.author } }] as const,
+        ),
+      );
       // ⚠ And the room's Lamport clock must observe them, or the first write after
       // a restart is stamped BEHIND the state it is editing and silently loses.
-      for (const op of [...state.rows, ...state.cells]) this.lamport.observe(op.ts);
+      for (const op of [...state.rows, ...state.cells, ...calendars, ...recurrences, ...columns, ...scenarios]) {
+        this.lamport.observe(op.ts);
+      }
       // ⚠ The A5 declaration is restored too, or a restarted room refuses every
       // cell op (`columns-undeclared`) until the host thinks to re-declare — and
       // "the schedule stopped accepting edits after a restart" is a fail-closed
@@ -586,8 +859,8 @@ export class Room {
     }
     if (this.oplog.length > this.cfg.oplogLimit) {
       const drop = this.oplog.length - this.cfg.oplogLimit;
-      this.oplog.splice(0, drop);
-      this.oldestClock = this.oplog[0]?.clock ?? this.clock + 1;
+      const dropped = this.oplog.splice(0, drop);
+      this.forgetThrough(dropped[dropped.length - 1]!.clock);
     }
     if (accepted.length > 0) {
       this.broadcast({ t: "op", ops: accepted, from: fromClientId, clock: this.clock }, fromClientId);
@@ -610,6 +883,14 @@ export class Room {
         return this.pageReg(op.docId).set(op.order, stamp);
       }
     }
+  }
+
+  /**
+   * The logs no longer hold the op at `clock` or anything before it: a reconnect from before it
+   * must get a snapshot. Forward only — see `oldestClock`.
+   */
+  private forgetThrough(clock: number): void {
+    this.oldestClock = Math.max(this.oldestClock, clock + 1);
   }
 
   /** Ops with clock strictly greater than `since` (for delta reconnect). */
@@ -694,16 +975,24 @@ export class Room {
    * different events — a loser's value was overwritten (§13.3 shows them who by),
    * a refusal means they were never allowed — and a client told nothing would
    * show the edit as applied forever.
+   *
+   * ⚠⚠ **`identity` is the writer's VERIFIED identity, when the host has one** — what an
+   * authorizer vouched for at join (`AuthResult.identity` in `ws-host`), never a client's word.
+   * Only a shared scenario's sharer check reads it (`not-sharer`). Absent, the room falls back to
+   * the person the op's own `author` names (`identityOf`) — CLIENT-DECLARED, like every `author`
+   * this room records (`recordHistory` says the same) — which stops an honest colleague's client
+   * from editing a scenario it did not share, and stops nobody who forges an author.
    */
   applySheetOps(
     fromClientId: string,
     ops: SheetOp[],
     grant: Grant,
+    identity?: string,
   ): { accepted: SheetOp[]; refused: { op: SheetOp; reason: WriteRefusal }[] } {
     const accepted: SheetOp[] = [];
     const refused: { op: SheetOp; reason: WriteRefusal }[] = [];
     for (const op of ops) {
-      const verdict = this.maySheetWrite(grant, op);
+      const verdict = this.maySheetWrite(grant, op, identity);
       if (!verdict.ok) {
         refused.push({ op, reason: verdict });
         continue;
@@ -721,13 +1010,40 @@ export class Room {
       const before = this.sheetValueBefore(op);
       if (this.applySheetOne(op)) {
         const clock = ++this.clock;
+        // ⚠⚠ **At most ONE op-log entry per scenario part.** A part weighs up to 256 KiB, the whole
+        // scenario is re-encoded on every edit while it is shared, and the log keeps `oplogLimit`
+        // (5000) entries — a sharer editing for an afternoon would otherwise pin gigabytes of
+        // superseded parts in memory and replay every version of them to a reconnecting member. An
+        // op only reaches here by WINNING its entity, so the entry it replaces could only ever lose
+        // to it: a delta carrying just the newer one concludes exactly what both would have.
+        // ⚠ It does NOT move `oldestClock`: the hole it leaves is covered by the newer entry, which
+        // sits later in the log, so the trim (`forgetThrough`) reaches the newer one only after it
+        // has passed the hole — coverage still means "every op a reconnect needs is in the log".
+        if (op.kind === "scenario") this.dropSupersededScenarioEntry(op);
         this.sheetOplog.push({ clock, op });
-        this.recordHistory(op, before);
+        // ⚠ A calendar is not §13.4 history: an entry is ABOUT a row (`rowId` is required and
+        // narrowing runs on it), the kinds are a vendored enum that has no calendar, and a
+        // calendar sits on no row. It still takes a clock tick and an op-log slot, so a
+        // reconnecting member catches up on it.
+        // ⚠ Nor is a recurrence (wire 1.2.0): §13.4's kinds are a vendored enum without it, and
+        // the occurrence rows and cells it describes are recorded as themselves.
+        // ⚠ Nor is a column definition (wire 1.3.0): §13.4's entries are about a ROW (`rowId` is
+        // required and narrowing runs on it), and a column sits on none. Sheet-level history
+        // ("columns added or retyped") is Sequence's own, not this room's.
+        // ⚠ Nor is a shared scenario (wire 1.4.0): it is a COPY of the schedule, not a change to it,
+        // and §13.4's entries are about a live row. Adopting one is ordinary row and cell ops, which
+        // are recorded as themselves.
+        if (op.kind !== "resourceCalendar" && op.kind !== "recurrence" && op.kind !== "column" && op.kind !== "scenario") {
+          this.recordHistory(op, before);
+        }
         accepted.push(op);
       }
     }
     if (this.sheetOplog.length > this.cfg.oplogLimit) {
-      this.sheetOplog.splice(0, this.sheetOplog.length - this.cfg.oplogLimit);
+      // ⚠ Coverage moves with the trim — `oldestClock`. Without this a reconnect from before the
+      // dropped entries got a delta that silently lacked them.
+      const dropped = this.sheetOplog.splice(0, this.sheetOplog.length - this.cfg.oplogLimit);
+      this.forgetThrough(dropped[dropped.length - 1]!.clock);
     }
     if (accepted.length > 0) {
       this.broadcastSheetOps(accepted, fromClientId);
@@ -910,6 +1226,23 @@ export class Room {
     return narrowComments([...posts, ...rest], (op) => this.commentRowOf(op), grant);
   }
 
+  /**
+   * Remove the op-log entry of the scenario part this op has just superseded, if the log still
+   * holds one — see `applySheetOps`. ⚠ Removing from the middle leaves the log's clocks with a
+   * hole, which `sheetOpsSince` does not mind: it replays every entry above `since`, and the hole
+   * is an op nobody needs.
+   */
+  private dropSupersededScenarioEntry(op: ScenarioOp): void {
+    const i = this.sheetOplog.findIndex(
+      (e) =>
+        e.op.kind === "scenario" &&
+        e.op.sheetId === op.sheetId &&
+        e.op.scenarioId === op.scenarioId &&
+        e.op.part === op.part,
+    );
+    if (i >= 0) this.sheetOplog.splice(i, 1);
+  }
+
   /** The value an op is about to replace, or `undefined` if there was none. */
   private sheetValueBefore(op: SheetOp): unknown {
     if (op.kind !== "cell") return undefined;
@@ -937,7 +1270,10 @@ export class Room {
    * replace it at the host, not here** — the room would have to be told, and telling
    * it would put an identity in a class that has deliberately never had one.
    */
-  private recordHistory(op: SheetOp, before: unknown): void {
+  private recordHistory(
+    op: Exclude<SheetOp, ResourceCalendarOp | RecurrenceOp | ColumnOp | ScenarioOp>,
+    before: unknown,
+  ): void {
     const { id: entity } = entityKey(op);
     const entry: HistoryEntry = {
       id: `${op.author}:${op.ts}:${entity}`,
@@ -985,7 +1321,7 @@ export class Room {
    * Deleting a row you cannot see would otherwise be the one write that ignored
    * the whole filter.
    */
-  private maySheetWrite(grant: Grant, op: SheetOp): WriteRefusal {
+  private maySheetWrite(grant: Grant, op: SheetOp, identity?: string): WriteRefusal {
     if (op.kind === "cell") {
       // ⚠ **Permission first, A5 second, and the order is a leak question.** Every
       // gate in `mayWrite` is about what this reader may know; the derived gate is
@@ -995,14 +1331,87 @@ export class Room {
       // before the column gate to avoid.
       const permitted = mayWrite(grant, op);
       if (!permitted.ok) return permitted;
+      // ⚠ A value for a DELETED column is refused (wire 1.3.0) — not stored, not relayed, not in
+      // the op-log, and said back to its author. Sequence's delete takes the column's values with
+      // it and every receiver drops a later one; storing it would hand it back on the next restore
+      // of the column and relay it to peers who would only discard it. Asked after permission, so
+      // it is only ever said about a column this writer may see. A NEWER add lifts it.
+      // ⚠ Not yet the same for rows: a cell for a deleted ROW is still accepted and relayed today.
+      if (this.isColumnDeleted(op.sheetId, op.columnId)) return { ok: false, reason: "column-deleted" };
       return this.mayWriteDerived(op.sheetId, op.columnId);
     }
     // `mayWrite` needs a column; for row-shaped ops reuse its row and role gates
     // by asking about a column the grant is known to allow, when one exists.
     if (!roleMayWrite(grant)) return { ok: false, reason: "role" };
+    // ⚠ A calendar has no row to ask about — see `mayKnowCalendars`. ⚠ Refused as `role`, not
+    // `row`: "row" would tell a dynamic-view recipient that rows exist beyond their view, which
+    // is the fact §14.2 withholds. They lack the standing to edit a person's calendar, and the
+    // reason says only that.
+    if (op.kind === "resourceCalendar") {
+      return mayKnowCalendars(grant) ? { ok: true } : { ok: false, reason: "role" };
+    }
+    // ⚠ A pattern rewrites a whole series — it re-dates, adds and removes occurrence rows — so
+    // writing one needs the standing to know one (`mayKnowRecurrences`). ⚠ Refused as `role`
+    // whether or not the summary row is in the writer's view: answering `row` for one and `role`
+    // for the other would say which ids are in it, and neither answer says more than "not yours".
+    if (op.kind === "recurrence") {
+      return mayKnowRecurrences(grant) ? { ok: true } : { ok: false, reason: "role" };
+    }
+    // ⚠ A column definition changes the sheet for everybody — `mayWriteColumns`. Refused as `role`
+    // whether or not the column is in the writer's view, for the recurrence rule's reason.
+    if (op.kind === "column") {
+      if (!mayWriteColumns(grant)) return { ok: false, reason: "role" };
+      // ⚠ A5 for definitions: a DELETE of a column the engine owns is nobody's to make —
+      // Sequence's `validateColumnOp` refuses it at every receiver, and the room refuses it here
+      // so no receiver has to. Asked AFTER the permission gates, as for a cell. ⚠ Fails closed:
+      // a delete in a sheet whose derived set was never declared is `columns-undeclared`, as a
+      // cell is — the room cannot tell whether the column is the engine's. (Sequence declares on
+      // every connect, before its queue drains.) An add, rename, retype or move is not refused
+      // here: the declared set is ids, not roles, and re-roling is the receivers' gate.
+      if (op.value === null) return this.mayWriteDerived(op.sheetId, op.columnId);
+      return { ok: true };
+    }
+    // ⚠ A shared scenario — `mayWriteScenario`, after the role gate above.
+    if (op.kind === "scenario") return this.mayWriteScenario(grant, op, identity);
     return grant.rows.kind === "all" || grant.rows.ids.has(op.rowId)
       ? { ok: true }
       : { ok: false, reason: "row" };
+  }
+
+  /**
+   * May this writer write this part of a shared scenario — Sequence 0.6.6, wire 1.4.0? The role
+   * has already been asked (`maySheetWrite`). Then, in this order:
+   *
+   *  1. **A full member** (`mayKnowScenarios`) — else `role`, whatever the op says, for the
+   *     recurrence rule's reason: a narrowed reader is never told scenarios exist, and `role` says
+   *     only "not yours to change".
+   *  2. **The sharer.** A header that SHARES (part 0, non-null) must name its writer as the sharer
+   *     — `value.sharedBy` equal to the writer's identity — or anyone could share a scenario in a
+   *     colleague's name and have it shown as theirs. And while the scenario IS shared (its winning
+   *     header is non-null), any op on ANY of its parts, a header or an unshare included, from
+   *     anybody but the identity that header names, is refused: only the sharer edits or unshares
+   *     it (spec §4.10). Both `not-sharer`. Once unshared (a null header), the id is free again.
+   *  3. **Size** — over `SCENARIO_OP_REFUSE_BYTES` is `too-large`, the last question: it is about
+   *     the write, not the writer, and is only said to somebody who may make one.
+   *
+   * ⚠ The writer's identity is the VERIFIED one the host passed in, else the person the op's
+   * `author` names — see `applySheetOps`. ⚠ The current header is read whatever its stamp: a
+   * scenario somebody else is sharing is not one to race them for, even with a newer write.
+   */
+  private mayWriteScenario(grant: Grant, op: ScenarioOp, identity: string | undefined): WriteRefusal {
+    if (!mayKnowScenarios(grant)) return { ok: false, reason: "role" };
+    const writer = identity ?? identityOf(op.author);
+    if (op.part === 0 && op.value !== null && op.value.sharedBy !== writer) {
+      return { ok: false, reason: "not-sharer" };
+    }
+    const header = this.sheetScenarios.get(op.sheetId, `scenario:${op.scenarioId}:0`);
+    // ⚠ Fails closed on a header whose `sharedBy` is not a string — no stored header can be one
+    // (the rule above refused it), but a value nobody can match is nobody's to change.
+    if (header !== undefined && header.value !== null && header.value.sharedBy !== writer) {
+      return { ok: false, reason: "not-sharer" };
+    }
+    if (utf8Bytes(JSON.stringify(op)) > SCENARIO_OP_REFUSE_BYTES) return { ok: false, reason: "too-large" };
+    return { ok: true };
   }
 
   /**
@@ -1028,6 +1437,14 @@ export class Room {
    * role or a structure capability on the wire, which is a bigger decision than this
    * gate and would touch `serverRole` on both sides.
    */
+  /**
+   * Is this column's winning definition a delete (`value: null`)? A column the room holds no op
+   * for is NOT deleted — every column that predates wire 1.3.0 is one of those.
+   */
+  private isColumnDeleted(sheetId: string, columnId: string): boolean {
+    return this.sheetColumnDefs.get(sheetId, `column:${columnId}`)?.value === null;
+  }
+
   private mayWriteDerived(sheetId: string, columnId: string): WriteRefusal {
     const declared = this.derivedColumns.get(sheetId);
     if (!declared) return { ok: false, reason: "columns-undeclared" };
@@ -1044,6 +1461,19 @@ export class Room {
         return this.sheetRows.put(scope, id, op, stamp);
       case "rowDelete":
         return this.sheetRows.delete(scope, id, stamp, this.cfg.now());
+      case "resourceCalendar":
+        // ⚠ A put even when `value` is null — see `sheetCalendars`: the removal is a value.
+        return this.sheetCalendars.put(scope, id, op, stamp);
+      case "recurrence":
+        // ⚠ The same: "stopped repeating" is a value, not a tombstone.
+        return this.sheetRecurrences.put(scope, id, op, stamp);
+      case "column":
+        // ⚠ The same: a deleted column is a value, kept so an older add cannot resurrect it.
+        return this.sheetColumnDefs.put(scope, id, op, stamp);
+      case "scenario":
+        // ⚠ The same: an unshare (null header) and a cleared part (null) are values, kept so an
+        // older share cannot resurrect them.
+        return this.sheetScenarios.put(scope, id, op, stamp);
     }
   }
 
@@ -1069,18 +1499,80 @@ export class Room {
    * ⚠ **Cells of a deleted row are dropped.** A tombstoned row's cells survive in
    * the collection — that is what makes §13.4's restore possible — but serving
    * them would give the client cells with no row to attach them to.
+   *
+   * ⚠ **So are cells of a deleted COLUMN** (wire 1.3.0) — a column whose winning op has
+   * `value: null`. Sequence's delete takes the column's values with it, as a row delete
+   * takes the row's cells; serving them would hand a joiner values for a column nobody
+   * can see. They survive underneath, so a newer add brings them back as a row restore
+   * does.
    */
   sheetSnapshot(grant: Grant): SheetSnapshot {
     const out: SheetSnapshot = {};
     const rowsByScope = this.sheetRows.liveByScope();
     const cellsByScope = this.sheetCells.liveByScope();
-    for (const scope of new Set([...Object.keys(rowsByScope), ...Object.keys(cellsByScope)])) {
+    const columnDefsByScope = this.sheetColumnDefs.liveByScope();
+    // ⚠ Columns through the SAME `narrow` as the live fan-out and the delta, and their scopes
+    // only where this reader is served at least one — a sheet holding nothing but columns this
+    // reader may not know does not appear to them at all.
+    const columnsByScope: Record<string, ColumnOp[]> = {};
+    for (const [scope, ops] of Object.entries(columnDefsByScope)) {
+      const mine = ops.map((op) => this.narrow(op, grant)).filter((op): op is ColumnOp => op !== null);
+      if (mine.length > 0) columnsByScope[scope] = mine;
+    }
+    // ⚠ Calendars only for a reader who may know them — and their scopes too, so a sheet
+    // holding nothing but calendars does not appear at all to a reader who may not.
+    const calendarsByScope = mayKnowCalendars(grant) ? this.sheetCalendars.liveByScope() : {};
+    const recurrencesByScope = mayKnowRecurrences(grant) ? this.sheetRecurrences.liveByScope() : {};
+    // ⚠ Shared scenarios through the SAME `narrow` (full members only), and their scopes only where
+    // this reader is served at least one. A cleared ROW part (`null`, part > 0) is left out: it
+    // carries nothing a joiner needs, and every winner the room relays later beats it anyway. A
+    // null HEADER is served — it is how a joiner learns a scenario was unshared.
+    const scenariosByScope: Record<string, ScenarioOp[]> = {};
+    for (const [scope, ops] of Object.entries(this.sheetScenarios.liveByScope())) {
+      const mine = ops
+        .filter((op) => op.part === 0 || op.value !== null)
+        .map((op) => this.narrow(op, grant))
+        .filter((op): op is ScenarioOp => op !== null);
+      if (mine.length > 0) scenariosByScope[scope] = mine;
+    }
+    for (const scope of new Set([
+      ...Object.keys(rowsByScope),
+      ...Object.keys(cellsByScope),
+      ...Object.keys(calendarsByScope),
+      ...Object.keys(columnsByScope),
+      ...Object.keys(scenariosByScope),
+    ])) {
       const rows = (rowsByScope[scope] ?? []).filter((op) => this.narrow(op, grant));
       const liveRowIds = new Set(rows.map((r) => r.rowId));
-      const cells = (cellsByScope[scope] ?? []).filter(
-        (op) => liveRowIds.has(op.rowId) && this.narrow(op, grant),
+      // ⚠ Read from the UNNARROWED winners: a delete hides its cells whoever is reading.
+      const deletedColumnIds = new Set(
+        (columnDefsByScope[scope] ?? []).filter((op) => op.value === null).map((op) => op.columnId),
       );
-      out[scope] = { rows, cells, derivedColumnIds: this.derivedIdsFor(scope, grant) };
+      const cells = (cellsByScope[scope] ?? []).filter(
+        (op) => liveRowIds.has(op.rowId) && !deletedColumnIds.has(op.columnId) && this.narrow(op, grant),
+      );
+      const columns = columnsByScope[scope] ?? [];
+      const calendars = calendarsByScope[scope] ?? [];
+      // ⚠ A pattern follows its summary row, like a cell: only for a reader who may know
+      // patterns at all, and only while that row is LIVE — a deleted task's pattern has no row to
+      // sit on (it survives in the collection, so §13.4's restore brings it back with the row).
+      // ⚠ Its scopes are NOT added to the set above: with no live row there is nothing to serve.
+      const recurrences = (recurrencesByScope[scope] ?? []).filter((op) => liveRowIds.has(op.rowId));
+      const scenarios = scenariosByScope[scope] ?? [];
+      out[scope] = {
+        rows,
+        cells,
+        derivedColumnIds: this.derivedIdsFor(scope, grant),
+        // ⚠ No key at all when empty: a sheet without calendars serves exactly what it did
+        // before wire 1.1.0.
+        ...(calendars.length > 0 ? { calendars } : {}),
+        ...(recurrences.length > 0 ? { recurrences } : {}),
+        // ⚠ Deletes included (`value: null`), so a joiner learns them; no key when empty.
+        ...(columns.length > 0 ? { columns } : {}),
+        // ⚠ Unshares included (a null header); no key when empty, and none at all for a narrowed
+        // reader.
+        ...(scenarios.length > 0 ? { scenarios } : {}),
+      };
     }
     return out;
   }
@@ -1113,7 +1605,91 @@ export class Room {
     // deliberate in that module (it predates this wire schema) and would quietly
     // erase the op's own type here.
     if (op.kind === "cell") return filterOp(op, grant) === null ? null : op;
+    // A calendar has no row axis to narrow on: the whole sheet, or nothing.
+    if (op.kind === "resourceCalendar") return mayKnowCalendars(grant) ? op : null;
+    // A pattern: its summary row and the rest of the series, or nothing — `mayKnowRecurrences`.
+    if (op.kind === "recurrence") return mayKnowRecurrences(grant) ? op : null;
+    // A column definition: on the COLUMN axis, and redacted for a column-narrowed reader.
+    if (op.kind === "column") return this.narrowColumn(op, grant) as T | null;
+    // A shared scenario: a copy of every row and column — a full member, or nothing.
+    if (op.kind === "scenario") return mayKnowScenarios(grant) ? op : null;
     return grant.rows.kind === "all" || grant.rows.ids.has(op.rowId) ? op : null;
+  }
+
+  /**
+   * One column definition for one reader — wire 1.3.0. Part of `narrow`, so the live fan-out, the
+   * reconnect delta and the welcome all run it.
+   *
+   * ⚠⚠ **The column axis decides, and nothing else.** A reader is told a column exists — added,
+   * changed or deleted — only if their grant allows every column or names this one. A
+   * dynamic-view recipient never learns a column they were not shown exists, by any path. The row
+   * axis is not asked: a definition sits on no row.
+   *
+   * ⚠ **A reader of EVERY column gets the op untouched**, the stored object itself.
+   *
+   * ⚠⚠ **A column-narrowed reader gets a REDACTED copy** (never the stored op, which stays whole):
+   *
+   *  - **`formula` is withheld — fail closed.** A column formula (§3.6) names other columns by
+   *    NAME (`[Budget]@row`, and inside `CHILDREN()`/`SUM()`), so passing it through would tell
+   *    the reader that a column they were not shown exists and what it is called — the fact §14.2
+   *    withholds — and the server cannot tell which names are safe without parsing a language
+   *    that is Sequence's, not this server's. So the whole field goes, whatever it says. Sequence's
+   *    `ColumnSchema.formula` is optional and a column without one still parses, so the reader
+   *    keeps the column and loses only its formula (their engine computes nothing for it; the
+   *    values they may see still arrive as cells). Checked against Sequence 0.6.5's `ColumnSchema`:
+   *    no OTHER field can name a column — `validation` is required / unique / min / max /
+   *    pattern (a regex on this column's own value) / restrictToListValues, and the `options` read
+   *    today are a dropdown's `values`, `symbolSet`, `symbol` and a currency. ⚠ `options` is an
+   *    open record; if Sequence ever stores a column reference there, it must be withheld here
+   *    too.
+   *  - **`after` is rewritten when it names a column this reader may not know**, to the nearest
+   *    column before it that they may (`visibleAnchor`) — or dropped, which Sequence reads as "no
+   *    position" (an existing column stays put, a new one goes last). Passing it through would
+   *    name the hidden column.
+   *
+   * ⚠ A full member (rows ALL, columns ALL) is the only writer (`mayWriteColumns`), so nobody who
+   * receives a redacted copy can write it back.
+   */
+  private narrowColumn(op: ColumnOp, grant: Grant): ColumnOp | null {
+    if (!allows(grant.columns, op.columnId)) return null;
+    if (grant.columns.kind === "all") return op;
+    let out: ColumnOp = op;
+    if (op.value !== null && "formula" in op.value) {
+      const { formula: _withheld, ...value } = op.value;
+      out = { ...out, value };
+    }
+    if (typeof op.after === "string" && !allows(grant.columns, op.after)) {
+      const { after: _hidden, ...rest } = out;
+      const anchor = this.visibleAnchor(op.sheetId, op.after, grant);
+      out = anchor === undefined ? rest : { ...rest, after: anchor };
+    }
+    return out;
+  }
+
+  /**
+   * The nearest column before `hiddenId` that this reader may know, walking the stored winners'
+   * `after` chain: a column id, `null` when the chain reaches the start of the sheet (so the
+   * column is first of the ones they see), or `undefined` — "no position" — when the chain breaks
+   * (a column the room holds no op for, a delete, which carries no `after`, an op with no
+   * position) or loops (concurrent moves can leave one).
+   *
+   * ⚠ The CURRENT winners, not the ones in force when the op was written: the delta replays old
+   * ops against today's layout, and a stale anchor would be a worse guess. Columns have no stored
+   * order key (Sequence's known limit), so this is a best placement, never a promise — and
+   * Sequence handles an absent or unknown anchor.
+   */
+  private visibleAnchor(sheetId: string, hiddenId: string, grant: Grant): string | null | undefined {
+    const seen = new Set<string>([hiddenId]);
+    let current = hiddenId;
+    for (;;) {
+      const stored = this.sheetColumnDefs.get(sheetId, `column:${current}`);
+      if (stored === undefined || stored.after === undefined) return undefined;
+      if (stored.after === null) return null;
+      if (allows(grant.columns, stored.after)) return stored.after;
+      if (seen.has(stored.after)) return undefined;
+      seen.add(stored.after);
+      current = stored.after;
+    }
   }
 
   /**
@@ -1130,8 +1706,12 @@ export class Room {
       if (clientId === exceptClientId) continue;
       const grant = this.sheetGrantOf(clientId);
       const mine = ops.map((op) => this.narrow(op, grant)).filter((op): op is SheetOp => op !== null);
-      if (mine.length === 0) continue;
-      m.conn.send({ t: "sheetOp", ops: mine, from: exceptClientId, clock: this.clock });
+      // ⚠ Columns first in a frame of their own, calendars, recurrences and scenario parts each
+      // alone after the rest — `sheetOpFrames`. A batch with none of them is one frame, exactly as
+      // before; an empty `mine` produces no frame at all.
+      for (const frame of sheetOpFrames(mine)) {
+        m.conn.send({ t: "sheetOp", ops: frame, from: exceptClientId, clock: this.clock });
+      }
     }
   }
 
@@ -1309,15 +1889,44 @@ export class Room {
 
     const rowsByScope = this.sheetRows.liveByScope();
     const cellsByScope = this.sheetCells.liveByScope();
-    const scopes = new Set([...Object.keys(rowsByScope), ...Object.keys(cellsByScope)]);
+    const calendarsByScope = this.sheetCalendars.liveByScope();
+    const recurrencesByScope = this.sheetRecurrences.liveByScope();
+    const columnsByScope = this.sheetColumnDefs.liveByScope();
+    const scenariosByScope = this.sheetScenarios.liveByScope();
+    const scopes = new Set([
+      ...Object.keys(rowsByScope),
+      ...Object.keys(cellsByScope),
+      ...Object.keys(calendarsByScope),
+      ...Object.keys(recurrencesByScope),
+      ...Object.keys(columnsByScope),
+      ...Object.keys(scenariosByScope),
+    ]);
     if (scopes.size === 0) return withComments;
     const sheet: SheetSnapshot = {};
     for (const scope of scopes) {
+      const calendars = calendarsByScope[scope] ?? [];
+      const recurrences = recurrencesByScope[scope] ?? [];
+      const columns = columnsByScope[scope] ?? [];
+      const scenarios = scenariosByScope[scope] ?? [];
       sheet[scope] = {
         rows: rowsByScope[scope] ?? [],
         cells: cellsByScope[scope] ?? [],
         // Unfiltered, like everything else here — see this method's header.
         derivedColumnIds: [...(this.derivedColumns.get(scope) ?? [])],
+        // ⚠ Persisted with the rows and cells, or a restart forgot every calendar the room
+        // had relayed. Optional, so a sheet without any writes what it always wrote.
+        ...(calendars.length > 0 ? { calendars } : {}),
+        // ⚠ Every pattern, a deleted task's included (unfiltered, like the cells), so a restart
+        // keeps what a restore would need. Optional, as above.
+        ...(recurrences.length > 0 ? { recurrences } : {}),
+        // ⚠ Every column definition, deletes included and UNNARROWED (this is the server's own
+        // store, never a socket), with its stamp — or a restart forgot every column, and a delete
+        // with it, so an older add could resurrect one. Optional, as above.
+        ...(columns.length > 0 ? { columns } : {}),
+        // ⚠ Every scenario part, null headers AND null parts, unnarrowed and with its stamp — or a
+        // restart forgot every shared scenario, and every unshare with it, so an older share could
+        // bring one back. Optional, as above.
+        ...(scenarios.length > 0 ? { scenarios } : {}),
       };
     }
     return { ...withComments, sheet };

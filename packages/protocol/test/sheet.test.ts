@@ -81,9 +81,9 @@ test("a row op keeps hierarchy authored and depth absent", () => {
   );
 });
 
-test("the union carries exactly the three kinds Manage defines", () => {
+test("the union carries exactly the seven kinds Sequence defines (wire 1.1.0 added resourceCalendar, 1.2.0 recurrence, 1.3.0 column, 1.4.0 scenario)", () => {
   const kinds = SheetOpSchema.options.map((o) => o.shape.kind.value).sort();
-  assert.deepEqual(kinds, ["cell", "row", "rowDelete"]);
+  assert.deepEqual(kinds, ["cell", "column", "recurrence", "resourceCalendar", "row", "rowDelete", "scenario"]);
 });
 
 test("the vendored schema carries its own version", () => {

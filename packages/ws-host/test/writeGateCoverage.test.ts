@@ -16,7 +16,7 @@ import { ClientMsgSchema } from "@amalgative/protocol";
 import { WRITE_KINDS } from "../src/host.ts";
 
 /** Frames that change nothing in a room. A new frame must be added to ONE of the two lists. */
-const READS = ["hello", "sheetHistoryReq", "draftPull", "presence", "ping"] as const;
+const READS = ["hello", "sheetHistoryReq", "draftPull", "chatHistoryReq", "presence", "ping"] as const;
 
 const source = readFileSync(new URL("../src/host.ts", import.meta.url), "utf8");
 

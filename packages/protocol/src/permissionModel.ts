@@ -50,6 +50,7 @@ import {
   type Grant,
   type WireRole,
   allows,
+  isScenarioThread,
 } from "./sheetPermissions.ts";
 
 /** Bump the MAJOR when the meaning of an authored rule changes incompatibly. */
@@ -541,6 +542,16 @@ function mentionedRows(
   // somebody into thirty rows should cost one resolution, not thirty.
   const granterCache = new Map<string, Grant | null>();
   for (const m of mine) {
+    /**
+     * ⚠⚠ **Never on a shared scenario's thread** (Sequence 0.6.6). Its `rowId` is a thread key
+     * (`scenario:…`), not a row: honouring "sight of row `scenario:x`" would put that key in a
+     * narrowed reader's allow-list and hand them the conversation about a copy of EVERY row and
+     * column — the very thing narrowing keeps from them. Sequence never issues one (a mention there
+     * notifies and grants nothing, `commentsStore.ts`); this refuses one that arrives anyway,
+     * silently, for the granter check's reason. `narrowComments` would still withhold the thread
+     * from a rows-`some` grant — this keeps the key out of the grant altogether.
+     */
+    if (isScenarioThread(m.rowId)) continue;
     let granter = granterCache.get(m.grantedBy);
     if (granter === undefined) {
       // ⚠ `withoutMentions` is the recursion guard AND the laundering guard.

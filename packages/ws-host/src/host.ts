@@ -19,13 +19,34 @@ import {
   parseRoomId,
   canWrite,
   roleCanWrite,
+  type ChatMessage,
   type ServerMsg,
   type Presence,
   type ErrorCode,
   type Grant,
   type Role,
 } from "@amalgative/protocol";
-import type { Connection, RoomManager } from "@amalgative/sync-core";
+import { sheetOpFrames, type Connection, type RoomManager } from "@amalgative/sync-core";
+
+export interface ChatPersistence {
+  appendChatMessage(msg: ChatMessage): Promise<void>;
+  listChatMessages(
+    room: string,
+    opts?: { before?: number; limit?: number },
+  ): Promise<{ messages: ChatMessage[]; hasMore: boolean }>;
+}
+
+function asChatPersistence(s: unknown): ChatPersistence | undefined {
+  if (
+    typeof s === "object" &&
+    s !== null &&
+    typeof (s as ChatPersistence).appendChatMessage === "function" &&
+    typeof (s as ChatPersistence).listChatMessages === "function"
+  ) {
+    return s as ChatPersistence;
+  }
+  return undefined;
+}
 
 /** What a client's `hello` resolved to once parsed. */
 export interface RoomRef {
@@ -62,6 +83,18 @@ export type AuthResult =
        * is and their role; another app attaches something else, and ws-host never reads it.
        */
       context?: unknown;
+      /**
+       * The joiner's identity AS THE AUTHORIZER VOUCHES FOR IT — e.g. read from a ticket the
+       * control plane signed. Handed to `Room.applySheetOps`, where a shared scenario's sharer
+       * check (Sequence 0.6.6, `not-sharer`) compares it with the header's `sharedBy`.
+       *
+       * ⚠⚠ **Only something the authorizer VERIFIED.** Echoing `hello.identity` back here would
+       * dress a client's word up as a check. Omitted, the room falls back to the person each op's
+       * own `author` names — client-declared, which keeps honest clients apart and stops no forger.
+       * ⚠ It must be the same string Sequence writes as `sharedBy` (the identity before the
+       * author's `#session` suffix), or every share from that connection is refused `not-sharer`.
+       */
+      identity?: string;
     }
   | { ok: false; code: ErrorCode; message: string };
 
@@ -100,6 +133,7 @@ export const DEFAULT_LIMITS: WsLimits = {
 export interface WsHostOptions {
   manager: RoomManager;
   authorize: Authorizer;
+  chatStore?: ChatPersistence;
   /** Heartbeat interval (ms). 0 disables. */
   heartbeatMs?: number;
   path?: string;
@@ -167,7 +201,7 @@ export interface WsHostOptions {
 }
 
 /** The frames `writeGate` is asked about. */
-export const WRITE_KINDS = ["op", "sheetOp", "commentOp", "sheetColumns", "draftPush", "draftBranch", "draftIdReq"] as const;
+export const WRITE_KINDS = ["op", "sheetOp", "commentOp", "sheetColumns", "draftPush", "draftBranch", "draftIdReq", "chatSend"] as const;
 export type WriteKind = (typeof WRITE_KINDS)[number];
 
 /** A ws WebSocket presented to sync-core as a Connection. */
@@ -204,6 +238,7 @@ function sendError(conn: Connection, code: ErrorCode, message: string, fatal = f
 /** Attach the collaboration protocol to an existing HTTP server. */
 export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocketServer {
   const { manager, authorize } = opts;
+  const chatStore = opts.chatStore ?? asChatPersistence(manager.getPersistence?.());
   const limits: WsLimits = { ...DEFAULT_LIMITS, ...opts.limits };
   const wss = new WebSocketServer({ server, path: opts.path, maxPayload: limits.maxMessageBytes });
   const alive = new WeakMap<WebSocket, boolean>();
@@ -223,6 +258,12 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
      * per-message author field would be a client naming who it is on every push.
      */
     let identity: string | undefined;
+    /**
+     * The identity the AUTHORIZER vouched for (`AuthResult.identity`), when it did — never the
+     * client's `hello.identity`. What a shared scenario's sharer check is asked against.
+     */
+    let verifiedIdentity: string | undefined;
+    let lastPresence: Presence | null = null;
     // Token bucket for op rate limiting (burst = maxOpsPerSecond).
     let tokens = limits.maxOpsPerSecond;
     let lastRefill = Date.now();
@@ -312,6 +353,8 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
         if (auth.role) canWriteOps = canWrite(auth.role);
 
         identity = msg.identity;
+        verifiedIdentity = auth.identity;
+        lastPresence = msg.presence;
         conn.setId(msg.clientId);
         roomId = msg.room;
         const room = await manager.get(roomId);
@@ -347,8 +390,16 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
             // believing itself caught up, would never ask for a snapshot.
             if (auth.grant) {
               const sheetOps = room.sheetOpsSince(msg.since ?? 0, auth.grant);
-              if (sheetOps.length > 0) {
-                conn.send({ t: "sheetOp", ops: sheetOps, from: "server", clock: res.clock });
+              // ⚠⚠ Calendars (wire 1.1.0) and recurrences (wire 1.2.0) each in a frame of their
+              // OWN — `sheetOpFrames`. This delta gathers every op the client missed into one
+              // array, and a Sequence build that predates a kind drops a whole frame naming it:
+              // one colleague's leave, or one task's repeat pattern, would have cost that client
+              // every cell edited while it was away. ⚠ Column definitions (wire 1.3.0) all in ONE
+              // frame, FIRST, so a column added or deleted while the client was away is known
+              // before the cells written to it. ⚠ Each shared scenario's part (wire 1.4.0) alone
+              // too, last — two of them could pass the 512 KiB frame limit, which CLOSES the socket.
+              for (const ops of sheetOpFrames(sheetOps)) {
+                conn.send({ t: "sheetOp", ops, from: "server", clock: res.clock });
               }
             }
           }
@@ -527,7 +578,9 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
           // ⚠ The grant comes from the ROOM — what the host issued at join — never
           // from the message. An ungranted sender resolves to `DENY_ALL` and is
           // refused every op, which is the failure this surface is built to prefer.
-          const { refused } = room.applySheetOps(conn.id, msg.ops, room.sheetGrantOf(conn.id));
+          // ⚠ And the identity from the AUTHORIZER, likewise never from the message — the sharer of a
+          // shared scenario is checked against it (`not-sharer`); undefined when nobody vouched.
+          const { refused } = room.applySheetOps(conn.id, msg.ops, room.sheetGrantOf(conn.id), verifiedIdentity);
           // ⚠ Back to the author only, never broadcast: "somebody was refused a
           // cell" is information about a row the other members may not be allowed to
           // know exists.
@@ -660,7 +713,54 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
             ...room.grantDraftIdentity(identity ?? conn.id),
           });
         }
+        case "chatSend": {
+          const gatedChat = await opts.writeGate?.(roomId, "chatSend", joinContext);
+          if (gatedChat) return sendError(conn, gatedChat.code, gatedChat.message);
+          const nowChat = Date.now();
+          tokens = Math.min(
+            limits.maxOpsPerSecond,
+            tokens + ((nowChat - lastRefill) / 1000) * limits.maxOpsPerSecond,
+          );
+          lastRefill = nowChat;
+          if (tokens < 1) {
+            return sendError(conn, "rate_limited", "slow down: op rate limit exceeded");
+          }
+          tokens -= 1;
+          const frozenChat = opts.writeGateNow?.(roomId, "chatSend");
+          if (frozenChat) return sendError(conn, frozenChat.code, frozenChat.message);
+          const sender = verifiedIdentity ?? identity ?? lastPresence?.name ?? conn.id;
+          const senderName = lastPresence?.name ?? verifiedIdentity ?? identity ?? "Anonymous";
+          const message: ChatMessage = {
+            id: msg.id,
+            room: roomId,
+            sender,
+            senderName,
+            body: msg.body,
+            at: nowChat,
+            ...(msg.replyTo !== undefined ? { replyTo: msg.replyTo } : {}),
+            ...(msg.docId !== undefined ? { docId: msg.docId } : {}),
+            ...(msg.page !== undefined ? { page: msg.page } : {}),
+          };
+          if (chatStore) {
+            try {
+              await chatStore.appendChatMessage(message);
+            } catch {
+              return sendError(conn, "internal", "failed to save chat message");
+            }
+          }
+          room.broadcast({ t: "chatMessage", message });
+          return;
+        }
+        case "chatHistoryReq": {
+          const limit = Math.min(msg.limit ?? 100, 200);
+          if (!chatStore) {
+            return conn.send({ t: "chatHistory", messages: [], hasMore: false });
+          }
+          const page = await chatStore.listChatMessages(roomId, { before: msg.before, limit });
+          return conn.send({ t: "chatHistory", messages: page.messages, hasMore: page.hasMore });
+        }
         case "presence":
+          lastPresence = msg.presence;
           room.setPresence(conn.id, msg.presence);
           room.broadcastPresence();
           opts.onActivity?.(roomId, conn.id, "presence", joinContext);

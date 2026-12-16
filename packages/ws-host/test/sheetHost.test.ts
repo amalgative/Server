@@ -36,7 +36,7 @@ import {
   type CommentOp,
 } from "@amalgative/protocol";
 import { RoomManager, DEFAULT_MANAGER_CONFIG } from "@amalgative/sync-core";
-import { attachWsHost, type Authorizer } from "../src/host.ts";
+import { attachWsHost, DEFAULT_LIMITS, type Authorizer } from "../src/host.ts";
 
 const ROOM = "project:p1";
 const SHEET = "sh1";
@@ -67,7 +67,20 @@ const GRANTS: Record<string, Grant> = {
   }),
   // A read-only member — for A5's declaration, which only a writer may make.
   onlooker: makeGrant({ role: "viewer", rows: ALL, columns: ALL, seesRoster: true }),
+  // A second full member — what `permissionModel.ts` issues to membership — for the
+  // resource calendars (wire 1.1.0), which only a reader of the whole sheet is sent.
+  mate: makeGrant({ role: "editor", rows: ALL, columns: ALL, editableColumns: ALL, seesRoster: true }),
+  // Every row, SOME columns — for shared scenarios (wire 1.4.0), which only a full member is sent.
+  colsonly: makeGrant({ role: "editor", rows: ALL, columns: some(["name", "pct"]), editableColumns: ["pct"], seesRoster: true }),
+  // A full member whose IDENTITY the authorizer vouches for (`VOUCHED`) — and who forges authors.
+  forger: makeGrant({ role: "editor", rows: ALL, columns: ALL, editableColumns: ALL, seesRoster: true }),
 };
+
+/**
+ * Identities the test authorizer VOUCHES for (`AuthResult.identity`) — as a host reading a signed
+ * ticket would. Everybody else is unvouched, and the room falls back to their ops' `author`.
+ */
+const VOUCHED: Record<string, string> = { forger: "bob" };
 
 async function startHost(): Promise<{ url: string; manager: RoomManager; stop: () => Promise<void> }> {
   const saved = new Map<string, never>();
@@ -77,7 +90,10 @@ async function startHost(): Promise<{ url: string; manager: RoomManager; stop: (
   );
   const authorize: Authorizer = (hello) => {
     const grant = GRANTS[hello.identity ?? ""];
-    return grant ? { ok: true, role: "editor", grant } : { ok: true, role: "editor" };
+    const vouched = VOUCHED[hello.identity ?? ""];
+    return grant
+      ? { ok: true, role: "editor", grant, ...(vouched ? { identity: vouched } : {}) }
+      : { ok: true, role: "editor" };
   };
   const server: Server = createServer(() => {});
   const wss = attachWsHost(server, { manager, authorize, heartbeatMs: 0 });
@@ -809,5 +825,533 @@ test("⚠ a room with no comments sends no frame at all", async () => {
     const sub = await client("SUB", "sub");
     await sub.nextOf("welcome");
     await sub.expectSilence("commentOp", 250);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Resource calendars — Sequence 0.6.5, wire 1.1.0 — over the socket
+// ---------------------------------------------------------------------------
+
+const calendarOp = (resourceId: string, value: Record<string, unknown> | null, ts: number, author = "pm"): SheetOp => ({
+  kind: "resourceCalendar",
+  sheetId: SHEET,
+  resourceId,
+  value,
+  ts,
+  author,
+});
+const LEAVE = { exceptions: [{ date: "2026-01-07", working: false }] };
+
+test("⚠⚠ a valid calendar op is RELAYED to a peer member in its own frame, and lands in the room", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+
+    pm.send({ t: "sheetOp", ops: [calendarOp("res_alice", LEAVE, 30)] });
+    const got = await mate.nextOf("sheetOp");
+    assert.deepEqual(got.ops, [calendarOp("res_alice", LEAVE, 30)]);
+    const state = (await manager.get(ROOM)).sheetSnapshot(GRANTS.mate!)[SHEET];
+    assert.deepEqual(state?.calendars?.map((o) => o.resourceId), ["res_alice"]);
+    // …and the joiner after it is served the calendar in the welcome.
+    const late = await client("LATE", "mate");
+    const welcome = await late.nextOf("welcome");
+    assert.deepEqual(welcome.snapshot.sheet?.[SHEET]?.calendars?.map((o) => o.value), [LEAVE]);
+  });
+});
+
+test("⚠⚠ a MALFORMED calendar op is refused as `bad_message`, and nothing is stored or relayed", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [{ ...calendarOp("res_alice", null, 31), value: "Mon-Fri" } as unknown as SheetOp] });
+    const err = await pm.nextOf("error");
+    assert.equal(err.code, "bad_message");
+    assert.equal(err.fatal, false, "a bad frame must not end the session");
+    await mate.expectSilence("sheetOp");
+    assert.equal((await manager.get(ROOM)).sheetSnapshot(GRANTS.pm!)[SHEET]?.calendars, undefined);
+  });
+});
+
+test("⚠⚠ the control: an UNKNOWN op kind is still refused as `bad_message`", async () => {
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [{ ...calendarOp("res_alice", LEAVE, 32), kind: "resourceHoliday" } as unknown as SheetOp] });
+    const err = await pm.nextOf("error");
+    assert.equal(err.code, "bad_message");
+    await mate.expectSilence("sheetOp");
+  });
+});
+
+test("⚠⚠ a reconnect delta puts each calendar in a frame of its OWN — a 1.0.0 client keeps its cells", async () => {
+  // Sequence before 0.6.5 parses a `sheetOp` frame with a union that has no calendar kind, and
+  // drops the whole frame when it fails. This delta gathers everything missed into one array.
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    const first = await mate.nextOf("welcome");
+    mate.close();
+
+    pm.send({ t: "sheetOp", ops: [cell("r1", "pct", 75, 60)] });
+    pm.send({ t: "sheetOp", ops: [calendarOp("res_alice", LEAVE, 61)] });
+    pm.send({ t: "sheetOp", ops: [cell("r9", "pct", 10, 62)] });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const back = await client("MATE", "mate", first.clock);
+    const frames = [await back.nextOf("sheetOp"), await back.nextOf("sheetOp")];
+    const kinds = frames.map((f) => f.ops.map((o) => o.kind));
+    assert.deepEqual(kinds, [["cell", "cell"], ["resourceCalendar"]], "a calendar was mixed into the cells' frame");
+  });
+});
+
+test("⚠ a narrowed reader is not sent a calendar over the socket; the member beside them is", async () => {
+  await withHost(async ({ pm, client }) => {
+    const sub = await client("SUB", "sub");
+    await sub.nextOf("welcome");
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [calendarOp("res_alice", LEAVE, 70)] });
+    assert.equal((await mate.nextOf("sheetOp")).ops[0]?.kind, "resourceCalendar");
+    await sub.expectSilence("sheetOp");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Recurring-task patterns — Sequence 0.6.5, wire 1.2.0 — over the socket
+// ---------------------------------------------------------------------------
+
+const recurrenceOp = (rowId: string, value: Record<string, unknown> | null, ts: number, author = "pm"): SheetOp => ({
+  kind: "recurrence",
+  sheetId: SHEET,
+  rowId,
+  value,
+  ts,
+  author,
+});
+const WEEKLY = { every: "week", weekdays: [1], start: "2026-11-02", count: 2, occurrences: ["o1", "o2"] };
+const childRow = (rowId: string, parentId: string, ts: number): SheetOp => ({
+  kind: "row",
+  sheetId: SHEET,
+  rowId,
+  parentId,
+  order: "n",
+  ts,
+  author: "pm",
+});
+
+test("⚠⚠ a pattern sent beside its occurrences is RELAYED after them in its own frame, and served to a joiner", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+
+    // Sequence sends the rows and cells and then the pattern alone — but a client that mixed them
+    // must still not cost a 1.1.0 peer the occurrences.
+    pm.send({
+      t: "sheetOp",
+      ops: [childRow("o1", "r1", 80), childRow("o2", "r1", 80), recurrenceOp("r1", WEEKLY, 81), cell("o1", "pct", 0, 82)],
+    });
+    const frames = [await mate.nextOf("sheetOp"), await mate.nextOf("sheetOp")];
+    assert.deepEqual(
+      frames.map((f) => f.ops.map((o) => o.kind)),
+      [["row", "row", "cell"], ["recurrence"]],
+      "the pattern was mixed in, or went first",
+    );
+    assert.deepEqual(frames[1]!.ops, [recurrenceOp("r1", WEEKLY, 81)]);
+    const state = (await manager.get(ROOM)).sheetSnapshot(GRANTS.mate!)[SHEET];
+    assert.deepEqual(state?.recurrences?.map((o) => o.rowId), ["r1"]);
+    // …and the joiner after it is served the pattern in the welcome, as `recurrences`.
+    const late = await client("LATE", "mate");
+    const welcome = await late.nextOf("welcome");
+    assert.deepEqual(welcome.snapshot.sheet?.[SHEET]?.recurrences?.map((o) => o.value), [WEEKLY]);
+  });
+});
+
+test("⚠⚠ a MALFORMED recurrence op is refused as `bad_message`, and nothing is stored or relayed", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [{ ...recurrenceOp("r1", null, 83), value: "weekly" } as unknown as SheetOp] });
+    const err = await pm.nextOf("error");
+    assert.equal(err.code, "bad_message");
+    assert.equal(err.fatal, false, "a bad frame must not end the session");
+    await mate.expectSilence("sheetOp");
+    assert.equal((await manager.get(ROOM)).sheetSnapshot(GRANTS.pm!)[SHEET]?.recurrences, undefined);
+  });
+});
+
+test("⚠⚠ a reconnect delta puts each pattern in a frame of its OWN — a 1.1.0 client keeps its cells", async () => {
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    const first = await mate.nextOf("welcome");
+    mate.close();
+
+    pm.send({ t: "sheetOp", ops: [cell("r1", "pct", 75, 90)] });
+    pm.send({ t: "sheetOp", ops: [recurrenceOp("r1", WEEKLY, 91)] });
+    pm.send({ t: "sheetOp", ops: [calendarOp("res_alice", LEAVE, 92)] });
+    pm.send({ t: "sheetOp", ops: [cell("r9", "pct", 10, 93)] });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const back = await client("MATE", "mate", first.clock);
+    const frames = [await back.nextOf("sheetOp"), await back.nextOf("sheetOp"), await back.nextOf("sheetOp")];
+    const kinds = frames.map((f) => f.ops.map((o) => o.kind));
+    assert.deepEqual(kinds, [["cell", "cell"], ["recurrence"], ["resourceCalendar"]], "a pattern was mixed into the cells' frame");
+  });
+});
+
+test("⚠ a narrowed reader who CAN see the summary row is still not sent its pattern; the member beside them is", async () => {
+  await withHost(async ({ pm, client }) => {
+    // `sub` sees r1 — the summary — but not every row or column, so the pattern (which names and
+    // dates occurrence rows) is withheld; their own cell on r1 still arrives.
+    const sub = await client("SUB", "sub");
+    const welcome = await sub.nextOf("welcome");
+    assert.equal(welcome.snapshot.sheet?.[SHEET]?.recurrences, undefined);
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [recurrenceOp("r1", WEEKLY, 95)] });
+    assert.equal((await mate.nextOf("sheetOp")).ops[0]?.kind, "recurrence");
+    // ⚠ Proved by ORDER rather than `expectSilence`: frames arrive in sequence, so if the pattern
+    // had been sent to `sub` it would be the first sheetOp they see, ahead of this cell.
+    pm.send({ t: "sheetOp", ops: [cell("r1", "pct", 40, 96)] });
+    const first = await sub.nextOf("sheetOp");
+    assert.deepEqual(first.ops.map((o) => o.kind), ["cell"], "the narrowed reader was sent the pattern");
+    // …and their write of a pattern on the row they see is refused, naming no row.
+    sub.send({ t: "sheetOp", ops: [recurrenceOp("r1", null, 97, "sub")] });
+    const refused = await sub.nextOf("sheetRefused");
+    assert.deepEqual(refused.refused.map((x) => x.reason), ["role"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Column definitions — Sequence 0.6.5's live column sync, wire 1.3.0 — over the socket
+// ---------------------------------------------------------------------------
+
+const columnOp = (
+  columnId: string,
+  value: Record<string, unknown> | null,
+  ts: number,
+  after?: string | null,
+  author = "pm",
+): SheetOp => ({
+  kind: "column",
+  sheetId: SHEET,
+  columnId,
+  value,
+  ...(after !== undefined ? { after } : {}),
+  ts,
+  author,
+});
+const DUR = { name: "Duration", type: "duration", options: {} };
+const PCT = { name: "% Complete", type: "percent", formula: "=[Duration]@row / 10", options: {} };
+
+test("⚠⚠ column ops are RELAYED in one frame AHEAD of the cells sent beside them, and served to a joiner", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    // A client that mixed them must still have the columns land first, together. (Cells on `dur`,
+    // which the PM may write.)
+    pm.send({
+      t: "sheetOp",
+      ops: [cell("r1", "dur", 5, 100), columnOp("dur", DUR, 101, "name"), recurrenceOp("r1", null, 102), columnOp("pct", PCT, 103, "dur")],
+    });
+    const frames = [await mate.nextOf("sheetOp"), await mate.nextOf("sheetOp"), await mate.nextOf("sheetOp")];
+    assert.deepEqual(
+      frames.map((f) => f.ops.map((o) => o.kind)),
+      [["column", "column"], ["cell"], ["recurrence"]],
+      "the columns were mixed in, split, or not first",
+    );
+    assert.deepEqual(frames[0]!.ops, [columnOp("dur", DUR, 101, "name"), columnOp("pct", PCT, 103, "dur")]);
+    const state = (await manager.get(ROOM)).sheetSnapshot(GRANTS.mate!)[SHEET];
+    assert.deepEqual(state?.columns?.map((o) => o.columnId), ["dur", "pct"]);
+    // …a delete is relayed and kept, and the joiner after it is served it — with no cell for it.
+    pm.send({ t: "sheetOp", ops: [columnOp("dur", null, 104)] });
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [columnOp("dur", null, 104)]);
+    const late = await client("LATE", "mate");
+    const welcome = await late.nextOf("welcome");
+    const served = welcome.snapshot.sheet?.[SHEET];
+    assert.deepEqual(served?.columns?.map((o) => [o.columnId, o.value === null]), [["dur", true], ["pct", false]]);
+    assert.ok((served?.cells ?? []).every((o) => o.columnId !== "dur"), "a deleted column's cell was served");
+  });
+});
+
+test("⚠⚠ a MALFORMED column op is refused as `bad_message`, and nothing is stored or relayed", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [{ ...columnOp("dur", DUR, 105), after: "" } as unknown as SheetOp] });
+    const err = await pm.nextOf("error");
+    assert.equal(err.code, "bad_message");
+    assert.equal(err.fatal, false, "a bad frame must not end the session");
+    await mate.expectSilence("sheetOp");
+    assert.equal((await manager.get(ROOM)).sheetSnapshot(GRANTS.pm!)[SHEET]?.columns, undefined);
+  });
+});
+
+test("⚠⚠ a reconnect delta puts every missed column FIRST in one frame, calendars and patterns alone LAST", async () => {
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    const first = await mate.nextOf("welcome");
+    mate.close();
+
+    pm.send({ t: "sheetOp", ops: [cell("r1", "dur", 75, 110)] });
+    pm.send({ t: "sheetOp", ops: [recurrenceOp("r1", WEEKLY, 111)] });
+    pm.send({ t: "sheetOp", ops: [columnOp("dur", DUR, 112, "name")] });
+    pm.send({ t: "sheetOp", ops: [calendarOp("res_alice", LEAVE, 113)] });
+    pm.send({ t: "sheetOp", ops: [cell("r9", "pct", 10, 114)] });
+    pm.send({ t: "sheetOp", ops: [columnOp("pct", PCT, 115, "dur")] });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const back = await client("MATE", "mate", first.clock);
+    const frames = [
+      await back.nextOf("sheetOp"),
+      await back.nextOf("sheetOp"),
+      await back.nextOf("sheetOp"),
+      await back.nextOf("sheetOp"),
+    ];
+    assert.deepEqual(
+      frames.map((f) => f.ops.map((o) => o.kind)),
+      [["column", "column"], ["cell", "cell"], ["recurrence"], ["resourceCalendar"]],
+      "the delta did not lead with the columns",
+    );
+  });
+});
+
+test("⚠⚠ a column-narrowed reader: a hidden column is never sent, `after` is rewritten, the formula withheld — and they may not write one", async () => {
+  await withHost(async ({ pm, client }) => {
+    // `sub` sees columns name and pct. Duration is hidden from them.
+    const sub = await client("SUB", "sub");
+    const welcome = await sub.nextOf("welcome");
+    assert.equal(welcome.snapshot.sheet?.[SHEET]?.columns, undefined);
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+
+    pm.send({ t: "sheetOp", ops: [columnOp("dur", DUR, 120, "name")] });
+    pm.send({ t: "sheetOp", ops: [columnOp("pct", PCT, 121, "dur")] });
+    // The member gets both, whole.
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [columnOp("dur", DUR, 120, "name")]);
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [columnOp("pct", PCT, 121, "dur")]);
+    // ⚠ Proved by ORDER: had Duration been sent to `sub`, it would be the first sheetOp they see.
+    const first = await sub.nextOf("sheetOp");
+    const { formula: _f, ...pctWithoutFormula } = PCT;
+    assert.deepEqual(first.ops, [columnOp("pct", pctWithoutFormula, 121, "name")], "hidden column leaked, or not redacted");
+    assert.ok(!JSON.stringify(first).includes("dur") && !JSON.stringify(first).includes("Duration"));
+    // …and a column write from them is refused `role`, whether the column is in view or not.
+    sub.send({ t: "sheetOp", ops: [columnOp("pct", null, 122, undefined, "sub"), columnOp("c_mine", DUR, 123, "pct", "sub")] });
+    const refused = await sub.nextOf("sheetRefused");
+    assert.deepEqual(refused.refused.map((x) => x.reason), ["role", "role"]);
+  });
+});
+
+test("⚠ deleting a declared-derived column over the socket is refused `derived-column`, back to the author only", async () => {
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [columnOp("start", null, 130)] });
+    const refused = await pm.nextOf("sheetRefused");
+    assert.deepEqual(refused.refused.map((x) => x.reason), ["derived-column"]);
+    await mate.expectSilence("sheetOp");
+  });
+});
+
+test("⚠⚠ a cell for a DELETED column is refused `column-deleted` back to its author and relayed to nobody; a newer add lifts it", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [columnOp("dur", DUR, 140, "name")] });
+    await mate.nextOf("sheetOp");
+    pm.send({ t: "sheetOp", ops: [columnOp("dur", null, 141)] });
+    await mate.nextOf("sheetOp");
+
+    pm.send({ t: "sheetOp", ops: [cell("r1", "dur", 3, 142)] });
+    const refused = await pm.nextOf("sheetRefused");
+    assert.deepEqual(refused.refused.map((x) => x.reason), ["column-deleted"]);
+    const room = await manager.get(ROOM);
+    assert.ok(room.persistedSnapshot().sheet![SHEET]!.cells.every((o) => o.columnId !== "dur"), "the refused cell was stored");
+
+    // The control: re-added, the column takes the same write and the peer is sent it.
+    // ⚠ Proved by ORDER rather than `expectSilence` (whose timed-out waiter would swallow the next
+    // frame): had the refused cell been relayed, it would be the mate's next sheetOp, not the add.
+    pm.send({ t: "sheetOp", ops: [columnOp("dur", DUR, 143, "name")] });
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [columnOp("dur", DUR, 143, "name")], "the refused cell was relayed");
+    pm.send({ t: "sheetOp", ops: [cell("r1", "dur", 3, 144)] });
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [cell("r1", "dur", 3, 144)]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Shared scenarios (Sequence 0.6.6, wire 1.4.0)
+// ---------------------------------------------------------------------------
+
+const scenarioOp = (
+  part: number,
+  value: Record<string, unknown> | null,
+  ts: number,
+  author = "pm#s1",
+  scenarioId = "scn_1",
+): SheetOp => ({ kind: "scenario", sheetId: SHEET, scenarioId, part, value, ts, author });
+const scnHeader = (sharedBy: string, parts: string[] = ["a1"]) => ({
+  v: 1,
+  name: "Late steel",
+  note: "",
+  createdAt: "2026-10-20",
+  createdBy: sharedBy,
+  sharedBy,
+  sharedByName: sharedBy,
+  sharedAt: 1,
+  columns: [],
+  schedule: {},
+  recurrences: {},
+  parts,
+});
+const scnPart = (rev: string) => ({ rev, rows: [{ id: "r1", cells: { dur: "5d" } }] });
+const tag = (o: SheetOp) => (o.kind === "scenario" ? `scenario:${o.part}` : o.kind);
+
+test("the limits Sequence's scenario parts are cut to fit: a 512 KiB frame, 500 ops a batch, 200 ops a second", () => {
+  // ⚠ Sequence's `SCENARIO_OP_MAX_BYTES` (256 KiB) is HALF the first; its outbox paces to the other two.
+  assert.deepEqual(DEFAULT_LIMITS, { maxMessageBytes: 512 * 1024, maxOpsPerBatch: 500, maxOpsPerSecond: 200 });
+});
+
+test("⚠⚠ scenario parts are RELAYED each in a frame of their own, after the cells sent beside them, and served to a joiner", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [scenarioOp(1, scnPart("a1"), 200), cell("r1", "dur", 5, 201), scenarioOp(0, scnHeader("pm"), 202)] });
+    const frames = [await mate.nextOf("sheetOp"), await mate.nextOf("sheetOp"), await mate.nextOf("sheetOp")];
+    assert.deepEqual(frames.map((f) => f.ops.map(tag)), [["cell"], ["scenario:1"], ["scenario:0"]], "the parts were mixed in, or not last");
+    // …an unshare is relayed and kept, and a joiner after it is served the null header and no cleared part.
+    pm.send({ t: "sheetOp", ops: [scenarioOp(0, null, 203), scenarioOp(1, null, 204)] });
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [scenarioOp(0, null, 203)]);
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [scenarioOp(1, null, 204)]);
+    const late = await client("LATE", "mate");
+    const served = (await late.nextOf("welcome")).snapshot.sheet?.[SHEET];
+    assert.deepEqual(served?.scenarios, [scenarioOp(0, null, 203)]);
+    assert.equal((await manager.get(ROOM)).persistedSnapshot().sheet![SHEET]!.scenarios!.length, 2);
+  });
+});
+
+test("⚠⚠ a MALFORMED scenario op is refused as `bad_message`, and nothing is stored or relayed", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [scenarioOp(-1, scnHeader("pm"), 210)] });
+    const err = await pm.nextOf("error");
+    assert.equal(err.code, "bad_message");
+    assert.equal(err.fatal, false, "a bad frame must not end the session");
+    await mate.expectSilence("sheetOp");
+    assert.equal((await manager.get(ROOM)).sheetSnapshot(GRANTS.pm!)[SHEET]?.scenarios, undefined);
+  });
+});
+
+test("⚠⚠ a reconnect delta: each missed scenario part alone and LAST — and only the NEWEST of each part", async () => {
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    const first = await mate.nextOf("welcome");
+    mate.close();
+
+    pm.send({ t: "sheetOp", ops: [scenarioOp(1, scnPart("a1"), 220), scenarioOp(0, scnHeader("pm", ["a1"]), 221)] });
+    pm.send({ t: "sheetOp", ops: [cell("r1", "dur", 7, 222)] });
+    // Three more edits of the shared scenario while the mate is away.
+    for (let i = 2; i <= 4; i++) {
+      pm.send({ t: "sheetOp", ops: [scenarioOp(1, scnPart(`a${i}`), 220 + 3 * i), scenarioOp(0, scnHeader("pm", [`a${i}`]), 221 + 3 * i)] });
+    }
+    pm.send({ t: "sheetOp", ops: [calendarOp("res_alice", LEAVE, 240)] });
+    pm.send({ t: "sheetOp", ops: [cell("r9", "pct", 10, 241)] });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const back = await client("MATE", "mate", first.clock);
+    const frames = [await back.nextOf("sheetOp"), await back.nextOf("sheetOp"), await back.nextOf("sheetOp"), await back.nextOf("sheetOp")];
+    assert.deepEqual(frames.map((f) => f.ops.map(tag)), [["cell", "cell"], ["scenario:1"], ["scenario:0"], ["resourceCalendar"]]);
+    assert.deepEqual(frames[1]!.ops, [scenarioOp(1, scnPart("a4"), 232)], "the delta replayed a superseded part");
+    assert.deepEqual(frames[2]!.ops, [scenarioOp(0, scnHeader("pm", ["a4"]), 233)]);
+    await back.expectSilence("sheetOp");
+  });
+});
+
+test("⚠⚠ a COLUMN-narrowed reader with every row is never sent a scenario, may not share one (`role`), nor see its thread", async () => {
+  await withHost(async ({ pm, client }) => {
+    const cols = await client("COLS", "colsonly");
+    await cols.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [scenarioOp(1, scnPart("a1"), 250), scenarioOp(0, scnHeader("pm"), 251)] });
+    pm.send({ t: "commentOp", ops: [postOp("c_scn", "scenario:scn_1", 252)] });
+    pm.send({ t: "sheetOp", ops: [cell("r1", "pct", 50, 253)] });
+    pm.send({ t: "commentOp", ops: [postOp("c_row", "r1", 254)] });
+    // ⚠ Proved by ORDER: had the scenario or its thread been sent, it would come first.
+    assert.deepEqual((await cols.nextOf("sheetOp")).ops, [cell("r1", "pct", 50, 253)], "a scenario part reached a column-narrowed reader");
+    assert.deepEqual((await cols.nextOf("commentOp")).ops.map((o) => o.commentId), ["c_row"], "a scenario thread reached them");
+    // Joining again: no scenarios key, and no thread in the hydration.
+    const again = await client("COLS2", "colsonly");
+    const welcome = await again.nextOf("welcome");
+    assert.equal(welcome.snapshot.sheet?.[SHEET]?.scenarios, undefined);
+    assert.deepEqual((await again.nextOf("commentOp")).ops.map((o) => o.commentId), ["c_row"]);
+    // Writing: a share of their own is `role`; a post into the thread is `row`.
+    cols.send({ t: "sheetOp", ops: [scenarioOp(0, scnHeader("colsonly"), 255, "colsonly#s1", "scn_mine")] });
+    assert.deepEqual((await cols.nextOf("sheetRefused")).refused.map((x) => x.reason), ["role"]);
+    cols.send({ t: "commentOp", ops: [postOp("c_mine", "scenario:scn_1", 256, "colsonly")] });
+    assert.deepEqual((await cols.nextOf("commentRefused")).refused.map((x) => x.reason), ["row"]);
+  });
+});
+
+test("⚠⚠ not-sharer: a colleague's edit or unshare of a shared scenario goes back to them alone, relayed to nobody", async () => {
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    const other = await client("OTHER", "mate");
+    await other.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [scenarioOp(0, scnHeader("pm"), 260)] });
+    await mate.nextOf("sheetOp");
+    await other.nextOf("sheetOp");
+    mate.send({ t: "sheetOp", ops: [scenarioOp(0, null, 261, "mate#s1"), scenarioOp(1, scnPart("mine"), 262, "mate#s1")] });
+    assert.deepEqual((await mate.nextOf("sheetRefused")).refused.map((x) => x.reason), ["not-sharer", "not-sharer"]);
+    // ⚠ Proved by order: the next thing the other member sees is the sharer's own edit.
+    pm.send({ t: "sheetOp", ops: [scenarioOp(1, scnPart("a2"), 263)] });
+    assert.deepEqual((await other.nextOf("sheetOp")).ops, [scenarioOp(1, scnPart("a2"), 263)], "a refused write was relayed");
+  });
+});
+
+test("⚠ too-large: a part that fits the frame but not the room is refused back to its author; a Sequence-sized one is relayed", async () => {
+  await withHost(async ({ pm, client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [scenarioOp(1, { rev: "big", rows: [], pad: "x".repeat(460 * 1024) }, 270)] });
+    assert.deepEqual((await pm.nextOf("sheetRefused")).refused.map((x) => x.reason), ["too-large"]);
+    const sized = scenarioOp(1, { rev: "ok", rows: [], pad: "x".repeat(255 * 1024) }, 271);
+    pm.send({ t: "sheetOp", ops: [sized] });
+    assert.deepEqual((await mate.nextOf("sheetOp")).ops, [sized], "the refused part was relayed, or the sized one was not");
+  });
+});
+
+test("⚠ a frame over the 512 KiB limit CLOSES the socket (1009) — why Sequence cuts a scenario into parts", async () => {
+  await withHost(async ({ client }) => {
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    const ws = (mate as unknown as { ws: WebSocket }).ws;
+    const closed = new Promise<number>((r) => ws.once("close", (code: number) => r(code)));
+    mate.send({ t: "sheetOp", ops: [scenarioOp(1, { rev: "huge", rows: [], pad: "x".repeat(600 * 1024) }, 280, "mate#s1")] });
+    assert.equal(await closed, 1009);
+  });
+});
+
+test("⚠⚠ a VOUCHED identity is what the sharer is checked against: a forged author does not pass — the unvouched fallback is the author's word", async () => {
+  await withHost(async ({ manager, pm, client }) => {
+    const forger = await client("FORGER", "forger"); // vouched as "bob"
+    await forger.nextOf("welcome");
+    pm.send({ t: "sheetOp", ops: [scenarioOp(0, scnHeader("pm"), 290)] });
+    await forger.nextOf("sheetOp");
+    // Bob writes as "pm#s1" — the PM's own author string.
+    forger.send({ t: "sheetOp", ops: [scenarioOp(0, null, 291, "pm#s1")] });
+    assert.deepEqual((await forger.nextOf("sheetRefused")).refused.map((x) => x.reason), ["not-sharer"]);
+    assert.notEqual((await manager.get(ROOM)).sheetSnapshot(GRANTS.mate!)[SHEET]?.scenarios?.[0]?.value, null);
+    // Bob may share in his OWN (vouched) name, whatever author he writes.
+    forger.send({ t: "sheetOp", ops: [scenarioOp(0, scnHeader("bob"), 292, "anything#s1", "scn_bob")] });
+    await forger.expectSilence("sheetRefused");
+    assert.equal(
+      (await manager.get(ROOM)).sheetSnapshot(GRANTS.mate!)[SHEET]?.scenarios?.find((o) => o.scenarioId === "scn_bob")?.value?.sharedBy,
+      "bob",
+    );
+    // ⚠ The control, and the documented limit: with NO vouched identity the room has only the
+    // author's word, so the same forgery from an unvouched member is believed.
+    const mate = await client("MATE", "mate");
+    await mate.nextOf("welcome");
+    mate.send({ t: "sheetOp", ops: [scenarioOp(0, null, 293, "pm#s1")] });
+    await mate.expectSilence("sheetRefused");
+    assert.equal((await manager.get(ROOM)).sheetSnapshot(GRANTS.mate!)[SHEET]?.scenarios?.find((o) => o.scenarioId === "scn_1")?.value, null);
   });
 });

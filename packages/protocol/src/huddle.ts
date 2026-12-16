@@ -33,6 +33,14 @@
 
 import { z } from "zod";
 import type { ManageRole } from "./permissionModel.ts";
+export {
+  ChatMessageSchema,
+  HuddleChatPostRequestSchema,
+  HuddleChatListResponseSchema,
+  type ChatMessage,
+  type HuddleChatPostRequest,
+  type HuddleChatListResponse,
+} from "./chat.ts";
 
 /**
  * Bump the MAJOR when a stored Huddle record or a frame below changes MEANING, so an
@@ -45,8 +53,11 @@ import type { ManageRole } from "./permissionModel.ts";
  * 1.2.0 (2026-10-02) — §63.5's "the host" in My Huddles: optional `host` on the join reply
  * and on `huddleState`. The server has stored it since 1.0.0 and sent it only to the admin
  * page; without it a client learns who hosts a Huddle only while the host is connected.
+ *
+ * 1.3.0 (2026-12-16) — Live Huddle & room chat (`GET/POST /huddles/:id/chat`, `chatSend`,
+ * `chatHistoryReq`, `chatMessage`, `chatHistory`). Additive HTTP routes and wire frames.
  */
-export const HUDDLE_SCHEMA_VERSION = "1.2.0";
+export const HUDDLE_SCHEMA_VERSION = "1.3.0";
 
 /* ── identity of a Huddle ─────────────────────────────────────────────────── */
 

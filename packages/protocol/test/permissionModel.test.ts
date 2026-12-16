@@ -617,6 +617,33 @@ test("⚠ a MEMBER is unaffected — a mention never narrows somebody who has mo
   assert.equal(g!.rows.kind, "all", "a mention narrowed a member to one row");
 });
 
+test("⚠⚠ a mention on a shared scenario's THREAD grants nothing — the key never reaches a grant (Sequence 0.6.6)", () => {
+  // A scenario's conversation rides the comment's `rowId` as `scenario:<id>[:<task>]`. A grant of
+  // "sight of row `scenario:scn_1`" would put that key in a narrowed reader's allow-list. The granter
+  // here is a full member, so the granter check alone would have honoured it.
+  const m = model({
+    assignments: [PM],
+    mentionGrants: [
+      mention({ id: "perm_scn", rowId: "scenario:scn_1" }),
+      mention({ id: "perm_task", rowId: "scenario:scn_1:r2" }),
+    ],
+  });
+  assert.equal(
+    resolveGrant({ model: m, path: PATH, reader: { id: "sam" }, sheet: SHEET }),
+    null,
+    "a mention on a scenario thread was somebody's access",
+  );
+  // The control: beside an ordinary mention, the ordinary row is granted and the thread key is not.
+  const withRow = model({
+    assignments: [PM],
+    mentionGrants: [mention({ id: "perm_row", rowId: "r1" }), mention({ id: "perm_scn", rowId: "scenario:scn_1" })],
+  });
+  const g = resolveGrant({ model: withRow, path: PATH, reader: { id: "sam" }, sheet: SHEET });
+  assert.ok(g, "the ordinary mention was lost too");
+  assert.equal(filterRows([{ rowId: "r1" }], g!).length, 1);
+  assert.equal(filterRows([{ rowId: "scenario:scn_1" }], g!).length, 0, "the thread key was granted");
+});
+
 test("⚠ a model with no mentionGrants field at all still resolves", () => {
   // An older model, written before D17. The field is defaulted, so this must not
   // become a crash on the join path.

@@ -12,7 +12,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "node --test \"packages/**/test/**/*.test.ts\" \"apps/**/test/**/*.test.ts\"",
+    "test": "node --test \"packages/**/test/**/*.test.ts\" \"apps/**/test/**/*.test.ts\" \"tools/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
     "self-hosted": "node apps/self-hosted/src/server.ts",
     "control-plane": "node apps/cloud-control-plane/src/server.ts",

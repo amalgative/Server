@@ -323,7 +323,13 @@ test("⚠ each member is fanned out only what THEIR grant allows", () => {
 
   const frames = b.sent.filter((m) => m.t === "sheetOp") as Extract<ServerMsg, { t: "sheetOp" }>[];
   assert.equal(frames.length, 1, "B should get exactly one narrowed frame");
-  const got = frames[0]!.ops.map((o) => (o.kind === "cell" ? `${o.rowId}:${o.columnId}` : o.rowId));
+  const got = frames[0]!.ops.map((o) =>
+    o.kind === "cell"
+      ? `${o.rowId}:${o.columnId}`
+      : o.kind === "resourceCalendar" || o.kind === "column" || o.kind === "scenario"
+        ? o.kind
+        : o.rowId,
+  );
   assert.deepEqual(got.sort(), ["r1", "r1:c1"], "B was sent something outside their grant");
   assert.equal(a.sent.filter((m) => m.t === "sheetOp").length, 0, "the writer was echoed to");
 });

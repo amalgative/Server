@@ -1,11 +1,13 @@
 /** In-memory RoomStore — tests + ephemeral rooms. Nothing survives a restart. */
 import type {
+  ChatMessage,
   DraftLogEntry,
   DraftSnapshot,
   MarkupOp,
   RoomSnapshot,
 } from "@amalgative/protocol";
 import type { DraftStore, RoomStore } from "./store.ts";
+import { CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
 import {
   huddleBlobPrefix,
   isDueForPurge,
@@ -67,10 +69,11 @@ import {
  */
 const copy = <T>(v: T): T => structuredClone(v);
 
-export class MemoryStore implements RoomStore, DraftStore, HuddleStore, PlanroomStore {
+export class MemoryStore implements RoomStore, DraftStore, HuddleStore, PlanroomStore, ChatStore {
   private readonly snapshots = new Map<string, RoomSnapshot>();
   private readonly logs = new Map<string, { clock: number; op: MarkupOp }[]>();
   private readonly blobs = new Map<string, Uint8Array>();
+  private readonly chat = new Map<string, ChatMessage[]>();
   /**
    * Draft's deltas, keyed `roomId` → `branch:seq` → entry.
    *
@@ -288,7 +291,7 @@ export class MemoryStore implements RoomStore, DraftStore, HuddleStore, Planroom
     for (const [k, t] of [...this.deviceTokens]) if (t.huddleId === huddleId) this.deviceTokens.delete(k);
     /* ⚠ Rooms by exact id and exact prefix (`isRoomOfHuddle`). A bare `startsWith(id)`
        would also match a different Huddle whose id merely begins with this one. */
-    for (const map of [this.snapshots, this.logs, this.draftLogs, this.draftStates] as Map<string, unknown>[]) {
+    for (const map of [this.snapshots, this.logs, this.draftLogs, this.draftStates, this.chat] as Map<string, unknown>[]) {
       for (const room of [...map.keys()]) if (isRoomOfHuddle(room, huddleId)) map.delete(room);
     }
     const released: string[] = [];
@@ -625,7 +628,7 @@ export class MemoryStore implements RoomStore, DraftStore, HuddleStore, Planroom
     for (const [id, s] of [...this.prShares]) if (s.planroomId === planroomId) this.prShares.delete(id);
     for (const [id, m] of [...this.prSets]) if (m.planroomId === planroomId) this.prSets.delete(id);
     for (let i = this.prReviews.length - 1; i >= 0; i--) if (this.prReviews[i]!.planroomId === planroomId) this.prReviews.splice(i, 1);
-    for (const map of [this.snapshots, this.logs, this.draftLogs, this.draftStates] as Map<string, unknown>[]) {
+    for (const map of [this.snapshots, this.logs, this.draftLogs, this.draftStates, this.chat] as Map<string, unknown>[]) {
       for (const room of [...map.keys()]) if (isRoomOfPlanroom(room, planroomId)) map.delete(room);
     }
     for (const key of [...this.blobs.keys()]) if (key.startsWith(planroomBlobPrefix(planroomId))) this.blobs.delete(key);
@@ -633,5 +636,31 @@ export class MemoryStore implements RoomStore, DraftStore, HuddleStore, Planroom
     this.planrooms.set(planroomId, planroomTombstoneOf(p, at));
     this.prEvents.set(planroomId, [{ planroomId, at, who: by, what: "delete", detail: JSON.stringify({ released: released.length }) }]);
     return released;
+  }
+
+  /* ── Room & Huddle Chat ───────────────────────────────────────────────── */
+
+  async appendChatMessage(msg: ChatMessage): Promise<void> {
+    const list = this.chat.get(msg.room) ?? [];
+    if (list.some((m) => m.id === msg.id)) return;
+    list.push(copy(msg));
+    list.sort((a, b) => a.at - b.at);
+    this.chat.set(msg.room, list);
+  }
+
+  async listChatMessages(
+    room: string,
+    opts?: { before?: number; limit?: number },
+  ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+    const limit = Math.max(1, Math.min(opts?.limit ?? 100, CHAT_PAGE_MAX));
+    const list = this.chat.get(room) ?? [];
+    const filtered = opts?.before !== undefined ? list.filter((m) => m.at < opts.before!) : list;
+    const hasMore = filtered.length > limit;
+    const messages = (hasMore ? filtered.slice(filtered.length - limit) : filtered).map(copy);
+    return { messages, hasMore };
+  }
+
+  async deleteRoomChat(room: string): Promise<void> {
+    this.chat.delete(room);
   }
 }

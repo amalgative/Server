@@ -1,23 +1,20 @@
 #!/usr/bin/env node
 /**
- * Package the self-hosted server for beta testers: one ZIP per OS with the official
- * Node runtime inside, plus a `latest.json` and `SHA256SUMS.txt` (owner, 2026-09-23).
+ * Package the Apache-2.0 self-hosted server: one ZIP per OS with the official
+ * Node runtime inside, plus a `latest.json` and `SHA256SUMS.txt`.
  *
  *   node tools/package-server.mjs                      # all four zips → dist/server/
  *   node tools/package-server.mjs --targets macos-arm64 --released 2026-09-24
  *   node tools/package-server.mjs --bundle-only --layout docker --out /out   # the Docker image's step
  *
- * Each zip holds `amalgative-server-<ver>-beta-<target>/`:
+ * Each zip holds `amalgative-server-<ver>-<target>/`:
  *   node/             the UNMODIFIED official Node runtime binary + its LICENSE
- *   server.mjs        the whole server, one esbuild bundle, with the BUILD CONSTANT baked in
+ *   server.mjs        the whole server, one esbuild bundle, with the build metadata baked in
  *   admin.html        read at runtime beside server.mjs (server.ts `new URL("./admin.html", …)`)
  *   server.env.example, start.sh | start.cmd, README.txt, THIRD_PARTY_NOTICES.txt
  *
- * ⚠⚠ **THE RELEASE DATE IS BAKED HERE AND NOWHERE ELSE.** `--released` (default: today,
- * UTC) becomes `globalThis.__AMED_SERVER_BUILD__` via esbuild `define` — text in the
- * bundle, not a setting — and starts the 120-day keyless window
- * (`apps/self-hosted/src/build.ts`). Re-packaging on a later day makes a DIFFERENT
- * build with a later expiry; that is intended, and the manifest records the date.
+ * `--released` (default: today, UTC) becomes `globalThis.__AMED_SERVER_BUILD__` via esbuild
+ * `define` so `latest.json` and `/info` record the build date (there is no expiry or key gate).
  *
  * ⚠⚠ **NODE COMES ONLY FROM https://nodejs.org/dist/**, is cached OUTSIDE the repo
  * (`~/.cache/amed-node/`, or `--node-cache`), and every archive is checked against that

@@ -1,23 +1,19 @@
 /**
- * Amalgative self-hosted collaboration server.
+ * Amalgative self-hosted collaboration server (Apache-2.0 open source).
  *
- * A single Node process a LICENSED user runs on their own box to host their
- * document + project collaborations. It wires the shared room engine
- * (@amalgative/sync-core) to SQLite persistence (@amalgative/storage, mirrors
- * `.amed`) behind the shared WebSocket host (@amalgative/ws-host), gated by the
- * host's $50 license (@amalgative/licensing).
- *
- * The editor's webview dials IN over WebSocket (it can't host a socket but can
- * dial one — same as the MCP bridge). Clients present a join CODE; the server
- * itself must hold a valid license or it refuses to host.
+ * A single Node process a team runs on their own box to host Amalgative Redline,
+ * Amalgative Draft, and Amalgative Sequence collaborations. It wires the shared room
+ * engine (@amalgative/sync-core) to SQLite persistence (@amalgative/storage) behind
+ * the shared WebSocket host (@amalgative/ws-host), with Huddles, Plan Rooms,
+ * the /admin console, and an optional Web PKI CORS relay.
  *
  * Env: see ./config.ts. Quick start:
- *   AMED_DEV=1 node src/server.ts
+ *   npm run self-hosted
  */
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { createServer as createHttpsServer } from "node:https";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Entitlement } from "@amalgative/licensing";
 import { randomBytes, createHash } from "node:crypto";
@@ -51,7 +47,8 @@ import {
 import { loadConfig, type SelfHostedConfig } from "./config.ts";
 import { resolveBootLicense, LicenseError, BUILD_POLICY, betaStatusLine } from "./license.ts";
 import { PACKAGED, SERVER_VERSION } from "./build.ts";
-import { prepareLaunch, launchBanner, type LaunchPlan } from "./firstRun.ts";
+import { prepareLaunch, launchBanner, lanAddresses, type LaunchPlan } from "./firstRun.ts";
+import { createPkiRelayHandler, matchPkiRoute } from "./pkiRelay.ts";
 
 const NAME = "amalgative-self-hosted";
 /* ⚠ One source of truth: apps/self-hosted/package.json, via build.ts. */
@@ -243,14 +240,25 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   }
 
   const adminHtml = readFileSync(new URL("./admin.html", import.meta.url), "utf8");
+  const startedAt = Date.now();
+  const useTls = !!(config.tlsCertPath && config.tlsKeyPath);
+  const runtime = { port: config.port, useTls };
   const linkLimiter = new LinkRateLimiter();
   /* ⚠ Its own limiter: a join storm must not exhaust published links' budget, or the reverse. */
   const huddleLimiter = new LinkRateLimiter();
   /* ⚠ And its own again for Plan Room joins — one kind of guessing must not spend another's budget. */
   const planroomLimiter = new LinkRateLimiter();
+  const pkiLimiter = new LinkRateLimiter();
+  const pkiRelayHandler = config.pkiRelay
+    ? createPkiRelayHandler({
+        origin: config.pkiRelayOrigin,
+        timeoutMs: config.pkiRelayTimeoutMs,
+        limiter: pkiLimiter,
+      })
+    : null;
+  console.error(`[${NAME}] pki relay: ${pkiRelayHandler ? "on (/pki/{tsa,ocsp,crl,aia})" : "off"}`);
   const handler = (req: IncomingMessage, res: ServerResponse) =>
-    handleHttp(req, res, { manager, config, createRoomCode, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, mailer, mailStatus });
-  const useTls = !!(config.tlsCertPath && config.tlsKeyPath);
+    handleHttp(req, res, { manager, config, createRoomCode, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, mailer, mailStatus, startedAt, runtime, pkiRelayHandler });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
     : createHttpServer(handler);
@@ -275,6 +283,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   await new Promise<void>((resolve) => httpServer.listen(config.port, config.host, resolve));
   const addr = httpServer.address();
   const port = typeof addr === "object" && addr ? addr.port : config.port;
+  runtime.port = port;
   const scheme = useTls ? "wss" : "ws";
   const url = `${scheme}://${config.host}:${port}`;
   console.error(`[${NAME}] listening on ${url}  (${useTls ? "https" : "http"}://${config.host}:${port}/health)`);
@@ -321,6 +330,38 @@ interface HttpCtx {
   planrooms: PlanroomService;
   /** Plan Room joins per source address — its own budget. */
   planroomLimiter: LinkRateLimiter;
+  startedAt: number;
+  runtime: { port: number; useTls: boolean };
+  pkiRelayHandler: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>) | null;
+}
+
+function fileBytes(path: string): number {
+  try {
+    return statSync(path).size;
+  } catch {
+    return 0;
+  }
+}
+
+function dirBytes(dir: string): number {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const full = join(cur, ent.name);
+      if (ent.isDirectory()) stack.push(full);
+      else if (ent.isFile()) total += fileBytes(full);
+    }
+  }
+  return total;
 }
 
 function isAdmin(req: IncomingMessage, ctx: HttpCtx): boolean {
@@ -406,6 +447,13 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     }
   }
 
+  if (ctx.pkiRelayHandler && matchPkiRoute(p)) {
+    void ctx.pkiRelayHandler(req, res, url).catch(() => {
+      if (!res.headersSent) json(res, 500, { error: "internal" });
+    });
+    return;
+  }
+
   /* ── the Plan Room (docs/PLANROOM.md) ───────────────────────────────────── */
   if (p === "/planrooms" || p.startsWith("/planrooms/")) return handlePlanroomHttp(req, res, url, ctx);
   if (p === "/admin/planrooms" || p.startsWith("/admin/planrooms/")) {
@@ -442,6 +490,32 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
         .then((r) => json(res, r.status, r.body))
         .catch(() => json(res, 500, { error: "internal" }));
     });
+  }
+
+  /* ── Huddle chat (GET/POST /huddles/:id/chat) ───────────────────────────── */
+  const chatRoute = /^\/huddles\/(h-[a-z2-7]{16})\/chat$/.exec(p);
+  if (chatRoute) {
+    const [, huddleId] = chatRoute as unknown as [string, string];
+    const authorization = req.headers.authorization;
+    if (req.method === "GET") {
+      const beforeRaw = url.searchParams.get("before");
+      const limitRaw = url.searchParams.get("limit");
+      const before = beforeRaw !== null && /^\d+$/.test(beforeRaw) ? Number(beforeRaw) : undefined;
+      const limit = limitRaw !== null && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+      return void ctx.huddles
+        .listChat({ huddleId, authorization, before, limit })
+        .then((r) => json(res, r.status, r.body))
+        .catch(() => json(res, 500, { error: "internal" }));
+    }
+    if (req.method === "POST") {
+      return readBody(req, res, (body) => {
+        ctx.huddles
+          .postChat({ huddleId, authorization, body })
+          .then((r) => json(res, r.status, r.body))
+          .catch(() => json(res, 500, { error: "internal" }));
+      });
+    }
+    return json(res, 405, { error: "method not allowed" });
   }
 
   /* ── §63.14 presenter mode ─────────────────────────────────────────────── */
@@ -648,6 +722,8 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       build: PACKAGED ? { channel: PACKAGED.channel, releasedOn: PACKAGED.releasedOn } : null,
       rooms: ctx.manager.size(),
       license: "Apache-2.0",
+      adminConfigured: !!ctx.config.adminToken,
+      pkiRelay: { enabled: !!ctx.config.pkiRelay },
     });
   }
 
@@ -662,13 +738,33 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   if (req.method === "GET" && p === "/admin/state") {
     if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
     const e = ctx.entitlement;
+    const rooms = ctx.manager.describe();
+    const clients = rooms.reduce((sum, r) => sum + r.members, 0);
+    const scheme = ctx.runtime.useTls ? "https" : "http";
+    const dbBase = join(ctx.config.dataDir, "rooms.db");
+    const dbBytes = fileBytes(dbBase) + fileBytes(`${dbBase}-wal`) + fileBytes(`${dbBase}-shm`);
+    const totalBytes = dirBytes(ctx.config.dataDir);
     return json(res, 200, {
       name: NAME,
       version: VERSION,
       adminEnabled: !!ctx.config.adminToken,
       allowlistOnly: ctx.config.allowlistOnly,
+      startedAt: ctx.startedAt,
+      uptimeMs: Math.max(0, Date.now() - ctx.startedAt),
+      storage: { dataDir: ctx.config.dataDir, dbBytes, totalBytes },
+      urls: {
+        publicUrl: ctx.config.publicUrl || null,
+        local: `${scheme}://localhost:${ctx.runtime.port}`,
+        lan: lanAddresses().map((ip) => `${scheme}://${ip}:${ctx.runtime.port}`),
+      },
+      clients,
+      pkiRelay: {
+        enabled: !!ctx.config.pkiRelay,
+        origin: ctx.config.pkiRelayOrigin || "*",
+        path: "/pki",
+      },
       license: { spdx: "Apache-2.0", tier: e.tier, holder: e.holder ?? null, subject: e.subject, exp: null, seats: null },
-      rooms: ctx.manager.describe(),
+      rooms,
       members: ctx.store.listMembers(),
     });
   }

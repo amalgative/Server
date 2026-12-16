@@ -6,58 +6,85 @@
 <title>Amalgative Server — Admin</title>
 <style>
   :root {
-    --bg: #0e1116; --panel: #161b22; --line: #262d38; --fg: #e6edf3;
-    --muted: #8b949e; --accent: #3fb950; --accent2: #58a6ff; --danger: #f85149;
+    --bg: #0e1116; --panel: #161b22; --panel2: #12171f; --line: #262d38; --fg: #e6edf3;
+    --muted: #8b949e; --accent: #3fb950; --accent2: #58a6ff; --warn: #d29922; --danger: #f85149;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
          background: var(--bg); color: var(--fg); }
-  header { display: flex; align-items: center; gap: 12px; padding: 16px 24px;
-           border-bottom: 1px solid var(--line); background: var(--panel); }
+  header { display: flex; align-items: center; gap: 10px; padding: 14px 24px;
+           border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-  header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); }
+  header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); flex-shrink: 0; }
   header .dot.ok { background: var(--accent); }
-  main { max-width: 1000px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+  main { max-width: 1060px; margin: 0 auto; padding: 20px 24px 36px; display: grid; gap: 16px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
-  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
-             margin: 0 0 14px; }
-  .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 16px; }
-  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+             margin: 0 0 12px; }
+  .card h2 .count { text-transform: none; letter-spacing: 0; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  input, button { font: inherit; }
+  input, button, select { font: inherit; }
   input, select { background: #0d1117; border: 1px solid var(--line); color: var(--fg);
           border-radius: 6px; padding: 7px 10px; }
+  input.search { min-width: 210px; flex: 1; max-width: 340px; }
   button { background: var(--accent2); color: #06101f; border: 0; border-radius: 6px;
            padding: 7px 13px; font-weight: 600; cursor: pointer; }
   button.ghost { background: transparent; color: var(--accent2); border: 1px solid var(--line); }
   button.danger { background: transparent; color: var(--danger); border: 1px solid var(--line); }
+  button.danger.solid { background: var(--danger); color: #1a0606; border: 0; }
+  button.sm { padding: 4px 10px; font-size: 12px; }
+  button:disabled { opacity: .55; cursor: default; }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
-  .pill { display: inline-block; background: #0d1117; border: 1px solid var(--line);
-          border-radius: 999px; padding: 1px 9px; font-size: 12px; margin: 2px 4px 2px 0; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; background: #0d1117; border: 1px solid var(--line);
+          border-radius: 999px; padding: 2px 9px; font-size: 12px; margin: 2px 4px 2px 0; }
+  .pill.ok { color: var(--accent); border-color: rgba(63, 185, 80, .35); }
+  .pill.warn { color: var(--warn); border-color: rgba(210, 153, 34, .35); }
   .muted { color: var(--muted); }
-  code { background: #0d1117; padding: 2px 6px; border-radius: 5px; }
-  .hidden { display: none; }
-  .card h2 .count { text-transform: none; letter-spacing: 0; }
-  .lede { margin: -4px 0 12px; }
+  code { background: #0d1117; padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+  .hidden { display: none !important; }
+  .lede { margin: -2px 0 12px; }
   .tablewrap { overflow-x: auto; }
-  td .sub { display: block; color: var(--muted); font-size: 12px; }
+  td .sub { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
   td.actions { white-space: nowrap; text-align: right; }
   td.actions button { padding: 4px 10px; font-size: 13px; margin-left: 6px; }
   .state { display: inline-block; border-radius: 999px; padding: 0 8px; font-size: 12px; border: 1px solid var(--line); }
-  .state.open { color: var(--accent); } .state.finishing { color: #d29922; }
+  .state.open { color: var(--accent); } .state.finishing { color: var(--warn); }
   .state.finished { color: var(--accent2); } .state.gone { color: var(--muted); }
   tr.gone td { color: var(--muted); }
   .msg { margin: 10px 0 0; min-height: 0; }
   .msg:empty { display: none; }
   .msg.ok { color: var(--accent); } .msg.err { color: var(--danger); }
-  .once { border: 1px solid #d29922; background: #1d1a10; border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; }
+  .once { border: 1px solid var(--warn); background: #1d1a10; border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; }
   .once .secret { font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: #0d1117;
                   padding: 6px 10px; border-radius: 6px; word-break: break-all; user-select: all; }
   .once p { margin: 8px 0 0; }
   .status-line { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #0d1117;
-                 border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; word-break: break-word; }
+                 border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; word-break: break-word; }
+  .notice { border: 1px solid var(--warn); background: rgba(210, 153, 34, .08); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+  .notice h3 { margin: 0 0 6px; font-size: 14px; color: var(--warn); }
+  .notice p { margin: 4px 0; }
+  .notice pre { background: #0d1117; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; margin: 8px 0 0; font-size: 12px; }
+  .statusbar { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;
+               background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+  .stat-cell { min-width: 0; }
+  .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .stat-val { font-size: 14px; font-weight: 600; margin-top: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .stat-val code { font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  .tab { background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 7px;
+         padding: 7px 12px; font-weight: 600; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .tab:hover { color: var(--fg); background: var(--panel2); }
+  .tab[aria-selected="true"] { color: var(--fg); background: var(--panel); border-color: var(--line); }
+  .tab .badge { background: #0d1117; border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; font-size: 11px; color: var(--muted); }
+  .tabpanel { display: grid; gap: 16px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .kpi { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; }
+  .kpi .k-num { font-size: 22px; font-weight: 700; }
+  .kpi .k-sub { font-size: 12px; color: var(--muted); }
+  .kv { display: grid; grid-template-columns: 150px 1fr; gap: 8px 16px; margin: 0; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; word-break: break-word; }
   label.toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; cursor: pointer; }
   label.toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
   label.toggle .track { width: 30px; height: 17px; border-radius: 999px; background: var(--line); position: relative; transition: background .15s; }
@@ -65,139 +92,218 @@
   label.toggle input:checked + .track { background: var(--accent2); }
   label.toggle input:checked + .track::after { transform: translateX(13px); }
   label.toggle input:focus-visible + .track { outline: 2px solid var(--accent2); outline-offset: 2px; }
-  .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .card-head h2 { margin: 0; }
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   dialog { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 10px;
            padding: 20px 22px; max-width: 560px; width: calc(100% - 32px); }
   dialog::backdrop { background: rgba(0,0,0,.6); }
   dialog h3 { margin: 0 0 10px; font-size: 16px; }
   dialog ul { margin: 8px 0; padding-left: 20px; }
   dialog .row { justify-content: flex-end; margin-top: 16px; }
-  button.danger.solid { background: var(--danger); color: #1a0606; border: 0; }
-  button:disabled { opacity: .55; cursor: default; }
+  .code-box { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px;
+              background: #0d1117; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; }
 </style>
 </head>
 <body>
 <header>
   <span class="dot" id="statusDot"></span>
-  <h1>Amalgative Self-Hosted Server</h1>
+  <h1>Amalgative Server</h1>
+  <span class="pill" id="licenseBadge">Apache-2.0</span>
   <span class="muted" id="versionTag"></span>
   <span style="flex:1"></span>
-  <button class="ghost" onclick="refresh()">Refresh</button>
+  <button class="ghost sm hidden" id="disconnectBtn" data-act="disconnect">Disconnect</button>
+  <button class="ghost sm" id="refreshBtn" data-act="refresh">Refresh</button>
 </header>
 <main>
   <div class="card" id="authCard">
-    <h2>Admin token</h2>
-    <p class="muted">Set <code>AMED_ADMIN_TOKEN</code> on the server, then paste it here.</p>
+    <h2>Admin Sign-In</h2>
+    <div class="notice hidden" id="adminUnsetNotice" role="status">
+      <h3>Admin console is not configured yet</h3>
+      <p><code>AMED_ADMIN_TOKEN</code> is currently empty on this server, so admin sign-in is disabled.</p>
+      <p class="muted">Set <code>AMED_ADMIN_TOKEN</code> in <code>server.env</code> (packaged/Docker) or your process environment and restart the server:</p>
+      <pre>AMED_ADMIN_TOKEN=your-secret-token npm run self-hosted</pre>
+    </div>
+    <p class="muted">Enter the server&rsquo;s <code>AMED_ADMIN_TOKEN</code>. It stays in this browser tab only.</p>
     <div class="row">
       <input id="tokenInput" type="password" placeholder="admin token" style="flex:1;min-width:220px" />
-      <button onclick="saveToken()">Connect</button>
+      <button id="connectBtn" data-act="connect">Connect</button>
     </div>
-    <p id="authMsg" class="muted"></p>
+    <p id="authMsg" class="msg err"></p>
   </div>
 
-  <div class="card hidden" id="licenseCard">
-    <h2>License</h2>
-    <dl class="kv" id="licenseKv"></dl>
-  </div>
+  <div id="consoleRoot" class="hidden" style="display:grid;gap:16px">
+    <section class="statusbar" id="statusBar" aria-label="Server status">
+      <div class="stat-cell">
+        <div class="stat-label">Server &amp; License</div>
+        <div class="stat-val" id="statVersion">—</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-label">Uptime</div>
+        <div class="stat-val" id="statUptime">—</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-label">SQLite / Storage</div>
+        <div class="stat-val" id="statStorage">—</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-label">Live Activity</div>
+        <div class="stat-val" id="statActivity">—</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-label">Server URL</div>
+        <div class="stat-val" id="statUrl">—</div>
+      </div>
+    </section>
 
-  <div class="card hidden" id="hostsCard">
-    <h2>Who may start Huddles and Plan Rooms</h2>
-    <p class="lede">A <b>host code</b> lets whoever holds it start Huddles and Plan Rooms on this server. That stores their PDFs on this
-      server&rsquo;s disk and can make it send email. It does not let anyone into an existing Huddle or Plan Room &mdash; that takes the
-      join code its host shares.</p>
-    <p id="sharedHostCode" class="muted"></p>
-    <div class="once hidden" id="hostOnce" role="status"></div>
-    <div class="tablewrap"><table>
-      <thead><tr><th>Person (name as they type it in Redline)</th><th>Code issued</th><th>By</th><th></th></tr></thead>
-      <tbody id="hostsBody"></tbody>
-    </table></div>
-    <p class="muted" id="hostsEmpty"></p>
-    <div class="row" style="margin-top:14px">
-      <input id="hostIdentity" placeholder="name or email, e.g. ann@firm.example" style="flex:1;min-width:240px" autocomplete="off" />
-      <button id="issueHostBtn" data-act="issue-host">Issue personal host code</button>
-    </div>
-    <p class="msg" id="hostsMsg" role="status"></p>
-  </div>
+    <nav class="tabs" id="tabNav" role="tablist" aria-label="Admin sections">
+      <button class="tab" role="tab" id="tab-overview" data-tab="overview" aria-selected="true" aria-controls="panel-overview">Overview</button>
+      <button class="tab" role="tab" id="tab-huddles" data-tab="huddles" aria-selected="false" aria-controls="panel-huddles">Huddles <span class="badge" id="tabBadgeHuddles">0</span></button>
+      <button class="tab" role="tab" id="tab-planrooms" data-tab="planrooms" aria-selected="false" aria-controls="panel-planrooms">Plan Rooms <span class="badge" id="tabBadgePlanrooms">0</span></button>
+      <button class="tab" role="tab" id="tab-rooms" data-tab="rooms" aria-selected="false" aria-controls="panel-rooms">Live Rooms &amp; Members <span class="badge" id="tabBadgeRooms">0</span></button>
+      <button class="tab" role="tab" id="tab-hosts" data-tab="hosts" aria-selected="false" aria-controls="panel-hosts">Hosts &amp; Access <span class="badge" id="tabBadgeHosts">0</span></button>
+      <button class="tab" role="tab" id="tab-diagnostics" data-tab="diagnostics" aria-selected="false" aria-controls="panel-diagnostics">Email &amp; Diagnostics</button>
+    </nav>
 
-  <div class="card hidden" id="huddlesCard">
-    <div class="card-head">
-      <h2>Huddles <span class="count" id="huddleCount"></span></h2>
-      <label class="toggle"><input type="checkbox" id="showDeletedHuddles" data-act="rerender" /><span class="track"></span>Show deleted</label>
-    </div>
-    <p class="lede muted">Each host chooses how long a finished Huddle is kept. The server deletes expired Huddles hourly.</p>
-    <div class="once hidden" id="huddleOnce" role="status"></div>
-    <div class="tablewrap"><table>
-      <thead><tr><th>Huddle</th><th>Host</th><th>State</th><th>Round</th><th>Delete date</th><th></th></tr></thead>
-      <tbody id="huddlesBody"></tbody>
-    </table></div>
-    <p class="muted" id="huddlesEmpty"></p>
-    <p class="msg" id="huddlesMsg" role="status"></p>
-  </div>
+    <!-- Overview -->
+    <section class="tabpanel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="kpi-grid" id="overviewKpis"></div>
+      <div class="card" id="codeCard">
+        <h2>Create a room join code</h2>
+        <p class="lede muted">Generate a temporary join code for a document or project room (Draft, Redline, or Sequence).</p>
+        <div class="row">
+          <input id="roomInput" placeholder="doc:project1/d1  or  project:project1" style="flex:1;min-width:260px" />
+          <button id="makeCodeBtn" data-act="make-code">Generate code</button>
+        </div>
+        <div id="codeMsg" class="muted" style="margin-top:10px"></div>
+      </div>
+    </section>
 
-  <div class="card hidden" id="planroomsCard">
-    <div class="card-head">
-      <h2>Plan Rooms <span class="count" id="planroomCount"></span></h2>
-      <label class="toggle"><input type="checkbox" id="showDeletedPlanrooms" data-act="rerender" /><span class="track"></span>Show deleted</label>
-    </div>
-    <p class="lede muted" id="planroomsStored"></p>
-    <div class="once hidden" id="planroomOnce" role="status"></div>
-    <div class="tablewrap"><table>
-      <thead><tr><th>Plan Room</th><th>Host</th><th>State</th><th>Created</th><th></th></tr></thead>
-      <tbody id="planroomsBody"></tbody>
-    </table></div>
-    <p class="muted" id="planroomsEmpty"></p>
-    <p class="msg" id="planroomsMsg" role="status"></p>
-  </div>
+    <!-- Huddles -->
+    <section class="tabpanel hidden" id="panel-huddles" role="tabpanel" aria-labelledby="tab-huddles">
+      <div class="card" id="huddlesCard">
+        <div class="card-head">
+          <h2>Huddles <span class="count" id="huddleCount"></span></h2>
+          <label class="toggle"><input type="checkbox" id="showDeletedHuddles" data-act="rerender" /><span class="track"></span>Show deleted</label>
+        </div>
+        <p class="lede muted">Each host chooses how long a finished Huddle is kept. The server deletes expired Huddles hourly.</p>
+        <div class="toolbar">
+          <input class="search" id="huddleFilter" data-filter="huddles" placeholder="Filter by title, ID, host, or state…" autocomplete="off" />
+        </div>
+        <div class="once hidden" id="huddleOnce" role="status"></div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Huddle</th><th>Host</th><th>State</th><th>Round</th><th>Delete date</th><th></th></tr></thead>
+          <tbody id="huddlesBody"></tbody>
+        </table></div>
+        <p class="muted" id="huddlesEmpty"></p>
+        <p class="msg" id="huddlesMsg" role="status"></p>
+      </div>
+    </section>
 
-  <div class="card hidden" id="mailCard">
-    <h2>Email</h2>
-    <p class="lede muted">What the server reports about its mail settings (the password is never shown):</p>
-    <div class="status-line" id="mailStatus"></div>
-    <p class="muted" id="mailOff"></p>
-    <div class="row" style="margin-top:14px">
-      <input id="mailTo" type="email" placeholder="you@firm.example" style="flex:1;min-width:240px" autocomplete="off" />
-      <button id="mailTestBtn" data-act="mail-test">Send test email</button>
-    </div>
-    <p class="muted">Sends one fixed message to one address. It cannot carry any other text.</p>
-    <p class="msg" id="mailMsg" role="status"></p>
-  </div>
+    <!-- Plan Rooms -->
+    <section class="tabpanel hidden" id="panel-planrooms" role="tabpanel" aria-labelledby="tab-planrooms">
+      <div class="card" id="planroomsCard">
+        <div class="card-head">
+          <h2>Plan Rooms <span class="count" id="planroomCount"></span></h2>
+          <label class="toggle"><input type="checkbox" id="showDeletedPlanrooms" data-act="rerender" /><span class="track"></span>Show deleted</label>
+        </div>
+        <p class="lede muted" id="planroomsStored"></p>
+        <div class="toolbar">
+          <input class="search" id="planroomFilter" data-filter="planrooms" placeholder="Filter by title, ID, or host…" autocomplete="off" />
+        </div>
+        <div class="once hidden" id="planroomOnce" role="status"></div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Plan Room</th><th>Host</th><th>State</th><th>Created</th><th></th></tr></thead>
+          <tbody id="planroomsBody"></tbody>
+        </table></div>
+        <p class="muted" id="planroomsEmpty"></p>
+        <p class="msg" id="planroomsMsg" role="status"></p>
+      </div>
+    </section>
 
-  <div class="card hidden" id="codeCard">
-    <h2>Create a room join code</h2>
-    <div class="row">
-      <input id="roomInput" placeholder="doc:project1/d1  or  project:project1" style="flex:1;min-width:260px" />
-      <button onclick="makeCode()">Generate code</button>
-    </div>
-    <p id="codeMsg" class="muted"></p>
-  </div>
+    <!-- Live Rooms & Members -->
+    <section class="tabpanel hidden" id="panel-rooms" role="tabpanel" aria-labelledby="tab-rooms">
+      <div class="card" id="roomsCard">
+        <div class="card-head">
+          <h2>Live rooms (<span id="roomCount">0</span>)</h2>
+          <input class="search" id="roomFilter" data-filter="rooms" placeholder="Filter rooms or participant names…" autocomplete="off" />
+        </div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Room</th><th>Members</th><th>Count</th></tr></thead>
+          <tbody id="roomsBody"></tbody>
+        </table></div>
+        <p class="muted" id="roomsEmpty">No active rooms.</p>
+      </div>
 
-  <div class="card hidden" id="membersCard">
-    <h2>Members &amp; roles <span id="allowlistBadge" class="pill" style="text-transform:none"></span></h2>
-    <table>
-      <thead><tr><th>Identity</th><th>Role</th><th></th></tr></thead>
-      <tbody id="membersBody"></tbody>
-    </table>
-    <p class="muted" id="membersEmpty"></p>
-    <div class="row" style="margin-top:14px">
-      <input id="mId" placeholder="email / identity" style="flex:1;min-width:200px" />
-      <select id="mRole">
-        <option value="owner">owner</option>
-        <option value="editor" selected>editor</option>
-        <option value="commenter">commenter</option>
-        <option value="viewer">viewer</option>
-      </select>
-      <button onclick="addMember()">Add / update</button>
-    </div>
-    <p class="muted">Set <code>AMED_ALLOWLIST_ONLY=1</code> to require membership; otherwise anyone with a join code joins as <b>editor</b>. Viewer/commenter are read-only.</p>
-  </div>
+      <div class="card" id="membersCard">
+        <div class="card-head">
+          <h2>Members &amp; roles <span id="allowlistBadge" class="pill" style="text-transform:none"></span></h2>
+          <input class="search" id="memberFilter" data-filter="members" placeholder="Filter by identity or role…" autocomplete="off" />
+        </div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Identity</th><th>Role</th><th></th></tr></thead>
+          <tbody id="membersBody"></tbody>
+        </table></div>
+        <p class="muted" id="membersEmpty"></p>
+        <div class="row" style="margin-top:14px">
+          <input id="mId" placeholder="email / identity" style="flex:1;min-width:200px" />
+          <select id="mRole">
+            <option value="owner">owner</option>
+            <option value="editor" selected>editor</option>
+            <option value="commenter">commenter</option>
+            <option value="viewer">viewer</option>
+          </select>
+          <button id="addMemberBtn" data-act="add-member">Add / update</button>
+        </div>
+        <p class="muted">Set <code>AMED_ALLOWLIST_ONLY=1</code> to require membership; otherwise anyone with a join code joins as <b>editor</b>. Viewer/commenter are read-only.</p>
+      </div>
+    </section>
 
-  <div class="card hidden" id="roomsCard">
-    <h2>Live rooms (<span id="roomCount">0</span>)</h2>
-    <table>
-      <thead><tr><th>Room</th><th>Members</th><th></th></tr></thead>
-      <tbody id="roomsBody"></tbody>
-    </table>
-    <p class="muted" id="roomsEmpty">No active rooms.</p>
+    <!-- Hosts & Access -->
+    <section class="tabpanel hidden" id="panel-hosts" role="tabpanel" aria-labelledby="tab-hosts">
+      <div class="card" id="hostsCard">
+        <h2>Who may start Huddles and Plan Rooms</h2>
+        <p class="lede">A <b>host code</b> lets whoever holds it start Huddles and Plan Rooms on this server. That stores their PDFs on this
+          server&rsquo;s disk and can make it send email. It does not let anyone into an existing Huddle or Plan Room &mdash; that takes the
+          join code its host shares.</p>
+        <p id="sharedHostCode" class="muted"></p>
+        <div class="toolbar">
+          <input class="search" id="hostFilter" data-filter="hosts" placeholder="Filter hosts by identity…" autocomplete="off" />
+        </div>
+        <div class="once hidden" id="hostOnce" role="status"></div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Person (name as they type it in Redline)</th><th>Code issued</th><th>By</th><th></th></tr></thead>
+          <tbody id="hostsBody"></tbody>
+        </table></div>
+        <p class="muted" id="hostsEmpty"></p>
+        <div class="row" style="margin-top:14px">
+          <input id="hostIdentity" placeholder="name or email, e.g. ann@firm.example" style="flex:1;min-width:240px" autocomplete="off" />
+          <button id="issueHostBtn" data-act="issue-host">Issue personal host code</button>
+        </div>
+        <p class="msg" id="hostsMsg" role="status"></p>
+      </div>
+    </section>
+
+    <!-- Email & Diagnostics -->
+    <section class="tabpanel hidden" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics">
+      <div class="card" id="mailCard">
+        <h2>Email</h2>
+        <p class="lede muted">What the server reports about its mail settings (the password is never shown):</p>
+        <div class="status-line" id="mailStatus"></div>
+        <p class="muted" id="mailOff"></p>
+        <div class="row" style="margin-top:14px">
+          <input id="mailTo" type="email" placeholder="you@firm.example" style="flex:1;min-width:240px" autocomplete="off" />
+          <button id="mailTestBtn" data-act="mail-test">Send test email</button>
+        </div>
+        <p class="muted">Sends one fixed message to one address. It cannot carry any other text.</p>
+        <p class="msg" id="mailMsg" role="status"></p>
+      </div>
+
+      <div class="card" id="diagnosticsCard">
+        <h2>Storage, Endpoints &amp; Web PKI Relay</h2>
+        <dl class="kv" id="diagKv"></dl>
+      </div>
+    </section>
   </div>
 </main>
 <dialog id="confirmDlg" aria-labelledby="confirmTitle">
@@ -211,11 +317,25 @@
 <script>
   const $ = (id) => document.getElementById(id);
   let token = sessionStorage.getItem("amed-admin-token") || "";
+  let activeTab = "overview";
+  let lastState = null;
 
   function saveToken() {
     token = $("tokenInput").value.trim();
     sessionStorage.setItem("amed-admin-token", token);
     refresh();
+  }
+
+  function disconnect() {
+    token = "";
+    sessionStorage.removeItem("amed-admin-token");
+    $("tokenInput").value = "";
+    $("statusDot").classList.remove("ok");
+    $("consoleRoot").classList.add("hidden");
+    $("disconnectBtn").classList.add("hidden");
+    $("authCard").classList.remove("hidden");
+    $("authMsg").textContent = "";
+    probeInfo();
   }
 
   async function api(path, opts = {}) {
@@ -226,48 +346,165 @@
     return res;
   }
 
+  async function probeInfo() {
+    try {
+      const r = await fetch("/info");
+      if (!r.ok) return;
+      const info = await r.json();
+      $("versionTag").textContent = (info.name || "amalgative-self-hosted") + " " + (info.version || "");
+      if (info.adminConfigured === false) {
+        $("adminUnsetNotice").classList.remove("hidden");
+      } else {
+        $("adminUnsetNotice").classList.add("hidden");
+      }
+    } catch { /* ignore */ }
+  }
+
+  function switchTab(name) {
+    activeTab = name;
+    for (const btn of document.querySelectorAll("#tabNav [data-tab]")) {
+      const on = btn.dataset.tab === name;
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    for (const panel of document.querySelectorAll("[role='tabpanel']")) {
+      panel.classList.toggle("hidden", panel.id !== "panel-" + name);
+    }
+  }
+
+  function fmtBytes(n) {
+    if (!Number.isFinite(n) || n < 0) return "—";
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+    return (n / 1073741824).toFixed(2) + " GB";
+  }
+
+  function fmtUptime(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "—";
+    const s = Math.floor(ms / 1000);
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s % 60}s`;
+    return `${s}s`;
+  }
+
+  function primaryUrlOf(s) {
+    const u = s.urls || {};
+    if (u.publicUrl) return u.publicUrl;
+    if (Array.isArray(u.lan) && u.lan.length > 0) return u.lan[0];
+    return u.local || location.origin;
+  }
+
   async function refresh() {
-    if (!token) return;
+    if (!token) { probeInfo(); return; }
     let res;
     try { res = await api("/admin/state"); }
     catch (e) { $("authMsg").textContent = "Cannot reach server."; return; }
     if (res.status === 401) {
-      $("authMsg").textContent = "Unauthorized — check the token.";
+      $("authMsg").textContent = "Unauthorized — check AMED_ADMIN_TOKEN on the server.";
       $("statusDot").classList.remove("ok");
+      probeInfo();
       return;
     }
     const s = await res.json();
+    lastState = s;
     $("authMsg").textContent = "";
     $("statusDot").classList.add("ok");
     $("versionTag").textContent = s.name + " " + s.version;
-    show("licenseCard"); show("codeCard"); show("membersCard"); show("roomsCard");
-    show("hostsCard"); show("huddlesCard"); show("planroomsCard"); show("mailCard");
+    $("authCard").classList.add("hidden");
+    $("consoleRoot").classList.remove("hidden");
+    $("disconnectBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
     loadHosts(); loadHuddles(); loadPlanrooms(); loadMail();
 
-    const L = s.license;
-    $("licenseKv").innerHTML = kv({
-      License: L.spdx || "Apache-2.0 (Open Source)", Holder: L.holder || "Self-hosted", "Registered to": L.subject,
-      Seats: L.seats ?? "Unlimited", Expires: "Never (open source)",
+    renderStatusBar(s);
+    renderRoomsAndMembers(s);
+    renderDiagnostics(s);
+    renderOverview();
+  }
+
+  function renderStatusBar(s) {
+    const primaryUrl = primaryUrlOf(s);
+    $("statVersion").innerHTML = `<span>${esc(s.version)}</span>`;
+    $("statUptime").textContent = fmtUptime(s.uptimeMs);
+    const db = s.storage ? fmtBytes(s.storage.dbBytes) : "—";
+    const tot = s.storage ? fmtBytes(s.storage.totalBytes) : "—";
+    $("statStorage").innerHTML = `<span>${esc(db)}</span><span class="muted" style="font-weight:400">/ ${esc(tot)}</span>`;
+    const roomN = Array.isArray(s.rooms) ? s.rooms.length : 0;
+    const clientN = typeof s.clients === "number" ? s.clients : 0;
+    $("statActivity").textContent = `${roomN} room${roomN === 1 ? "" : "s"} · ${clientN} client${clientN === 1 ? "" : "s"}`;
+    $("statUrl").innerHTML = `<code title="${esc(primaryUrl)}">${esc(primaryUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(primaryUrl)}">Copy</button>`;
+    $("tabBadgeRooms").textContent = String(roomN);
+  }
+
+  function renderRoomsAndMembers(s) {
+    $("allowlistBadge").textContent = s.allowlistOnly ? "invite-only" : "open (code)";
+    const memberQ = ($("memberFilter").value || "").trim().toLowerCase();
+    const members = (s.members || []).filter((m) =>
+      !memberQ || m.id.toLowerCase().includes(memberQ) || m.role.toLowerCase().includes(memberQ));
+    renderIf("members", [s.members, memberQ], () => {
+      $("membersEmpty").style.display = members.length ? "none" : "block";
+      $("membersEmpty").textContent = members.length ? "" : (s.members.length ? "No matching members." : "No members added yet.");
+      $("membersBody").innerHTML = members.map((m) => `
+        <tr><td><code>${esc(m.id)}</code></td><td>${esc(m.role)}</td>
+        <td class="actions"><button class="danger" data-act="remove-member" data-id="${esc(m.id)}">Remove</button></td></tr>`).join("");
     });
 
-    // Members
-    $("allowlistBadge").textContent = s.allowlistOnly ? "invite-only" : "open (code)";
-    $("membersEmpty").style.display = s.members.length ? "none" : "block";
-    $("membersEmpty").textContent = s.members.length ? "" : "No members added yet.";
-    $("membersBody").innerHTML = s.members.map((m) => `
-      <tr><td><code>${esc(m.id)}</code></td><td>${esc(m.role)}</td>
-      <td><button class="danger" onclick="removeMember('${esc(m.id)}')">Remove</button></td></tr>`).join("");
+    const roomQ = ($("roomFilter").value || "").trim().toLowerCase();
+    const rooms = (s.rooms || []).filter((r) =>
+      !roomQ || r.id.toLowerCase().includes(roomQ) || r.roster.some((m) => m.presence.name.toLowerCase().includes(roomQ)));
+    renderIf("rooms", [s.rooms, roomQ], () => {
+      $("roomCount").textContent = String(s.rooms.length);
+      $("roomsEmpty").style.display = rooms.length ? "none" : "block";
+      $("roomsEmpty").textContent = rooms.length ? "" : (s.rooms.length ? "No matching rooms." : "No active rooms.");
+      $("roomsBody").innerHTML = rooms.map((r) => `
+        <tr>
+          <td><code>${esc(r.id)}</code></td>
+          <td>${r.roster.map((m) => `<span class="pill">${esc(m.presence.name)}
+               <a href="#" class="muted" title="kick" data-act="kick-member" data-room="${esc(r.id)}" data-client="${esc(m.clientId)}">✕</a></span>`).join("") || '<span class="muted">—</span>'}</td>
+          <td class="muted">${r.members}</td>
+        </tr>`).join("");
+    });
+  }
 
-    $("roomCount").textContent = s.rooms.length;
-    $("roomsEmpty").style.display = s.rooms.length ? "none" : "block";
-    $("roomsBody").innerHTML = s.rooms.map((r) => `
-      <tr>
-        <td><code>${esc(r.id)}</code></td>
-        <td>${r.roster.map((m) => `<span class="pill">${esc(m.presence.name)}
-             <a href="#" class="muted" title="kick" onclick="kick('${esc(r.id)}','${esc(m.clientId)}');return false"> ✕</a></span>`).join("") || '<span class="muted">—</span>'}</td>
-        <td class="muted">${r.members}</td>
-      </tr>`).join("");
+  function renderDiagnostics(s) {
+    const st = s.storage || { dataDir: "—", dbBytes: 0, totalBytes: 0 };
+    const urls = s.urls || { publicUrl: null, local: location.origin, lan: [] };
+    const allUrls = [urls.publicUrl, ...(urls.lan || []), urls.local].filter((x, i, a) => x && a.indexOf(x) === i);
+    const pki = s.pkiRelay || { enabled: false, origin: "*", path: "/pki" };
+    const pkiBase = primaryUrlOf(s).replace(/\/+$/, "") + pki.path;
+    const pkiHtml = pki.enabled
+      ? `<span class="pill ok">Enabled</span> <code>${esc(pkiBase)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(pkiBase)}">Copy relay URL</button> <span class="muted">(CORS: <code>${esc(pki.origin)}</code>)</span>`
+      : `<span class="pill warn">Disabled</span> <span class="muted">Set <code>AMED_PKI_RELAY=1</code> to relay Redline Web OCSP/CRL/AIA/TSA requests.</span>`;
+
+    $("diagKv").innerHTML = `
+      <dt>Data directory</dt><dd><code>${esc(st.dataDir)}</code> (${esc(fmtBytes(st.totalBytes))} total)</dd>
+      <dt>SQLite database</dt><dd><code>rooms.db</code> (${esc(fmtBytes(st.dbBytes))})</dd>
+      <dt>Started</dt><dd>${when(s.startedAt)}</dd>
+      <dt>Reachable URLs</dt><dd>${allUrls.map((u) => `<div style="margin-bottom:4px"><code>${esc(u)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(u)}">Copy</button></div>`).join("") || "—"}</dd>
+      <dt>Web PKI CORS Relay</dt><dd>${pkiHtml}</dd>
+    `;
+  }
+
+  function renderOverview() {
+    if (!lastState) return;
+    const liveHuddles = lists.huddles.filter((h) => h.state !== "purged").length;
+    const livePlanrooms = lists.planrooms.filter((p) => p.state !== "deleted").length;
+    const liveRooms = Array.isArray(lastState.rooms) ? lastState.rooms.length : 0;
+    const clients = typeof lastState.clients === "number" ? lastState.clients : 0;
+    const hosts = lists.hosts.length;
+    const pkiOn = !!(lastState.pkiRelay && lastState.pkiRelay.enabled);
+    const mailOn = !!(lastMail && lastMail.enabled);
+
+    $("overviewKpis").innerHTML = `
+      <div class="kpi"><span class="stat-label">Huddles</span><span class="k-num">${liveHuddles}</span><span class="k-sub">${lists.huddles.length} total <button class="ghost sm" data-jump="huddles" style="margin-left:6px">Open</button></span></div>
+      <div class="kpi"><span class="stat-label">Plan Rooms</span><span class="k-num">${livePlanrooms}</span><span class="k-sub">${lists.planrooms.length} total <button class="ghost sm" data-jump="planrooms" style="margin-left:6px">Open</button></span></div>
+      <div class="kpi"><span class="stat-label">Live Rooms</span><span class="k-num">${liveRooms}</span><span class="k-sub">${clients} connected client${clients === 1 ? "" : "s"} <button class="ghost sm" data-jump="rooms" style="margin-left:6px">Open</button></span></div>
+      <div class="kpi"><span class="stat-label">Hosts &amp; Services</span><span class="k-num">${hosts}</span><span class="k-sub">Mail: ${mailOn ? "on" : "off"} · PKI Relay: ${pkiOn ? "on" : "off"}</span></div>
+    `;
   }
 
   async function makeCode() {
@@ -276,7 +513,8 @@
     const res = await api("/admin/rooms", { method: "POST", body: JSON.stringify({ room }) });
     if (!res.ok) { $("codeMsg").textContent = "Failed (" + res.status + ")"; return; }
     const { code } = await res.json();
-    $("codeMsg").innerHTML = `Join code for <code>${esc(room)}</code>: <code>${esc(code)}</code> — share it with collaborators.`;
+    $("codeMsg").innerHTML = `<div class="code-box"><span>Join code for <code>${esc(room)}</code>: <code data-secret>${esc(code)}</code></span>
+      <button class="ghost sm" data-act="copy-text" data-copy="${esc(code)}">Copy</button></div>`;
     refresh();
   }
 
@@ -314,7 +552,7 @@
   /** The server's own reason, in its own words — never a generic "failed". */
   function refusal(r, what) {
     if (r.status === 0) return `Could not reach the server, so it is not known whether ${what} happened. Refresh to check.`;
-    if (r.status === 401) return "The server refused the admin token (HTTP 401). Check it in the Admin token box above.";
+    if (r.status === 401) return "The server refused the admin token (HTTP 401). Check it in the Admin sign-in card.";
     const b = r.body || {};
     const said = [b.error, b.reason].filter((x, i, a) => typeof x === "string" && x && a.indexOf(x) === i).join(" — ");
     return `Not done. The server said: ${said || "no reason given"} (HTTP ${r.status}).`;
@@ -327,6 +565,7 @@
   }
 
   const lists = { huddles: [], planrooms: [], hosts: [] };
+  let lastMail = null;
   const rendered = {};
 
   /** Re-render only when the data changed — the 5 s poll must not flicker rows under the pointer. */
@@ -350,12 +589,20 @@
     const r = await call("/admin/huddle-hosts");
     if (!r.ok) return say("hostsMsg", refusal(r, "loading the host list"), "err");
     lists.hosts = r.body.hosts;
-    renderIf("hosts", r.body, () => {
-      $("sharedHostCode").innerHTML = r.body.sharedHostCode
+    lists.sharedHostCode = !!r.body.sharedHostCode;
+    renderHosts();
+    renderOverview();
+  }
+
+  function renderHosts() {
+    const q = ($("hostFilter").value || "").trim().toLowerCase();
+    const hosts = lists.hosts.filter((h) => !q || h.identity.toLowerCase().includes(q));
+    $("tabBadgeHosts").textContent = String(lists.hosts.length);
+    renderIf("hosts", [lists.hosts, lists.sharedHostCode, q], () => {
+      $("sharedHostCode").innerHTML = lists.sharedHostCode
         ? "<b>Shared host code: set</b> (<code>AMED_HOST_CODE</code>). Anyone who has it can start Huddles and Plan Rooms. It is changed only in the server&rsquo;s settings, and this page never shows it."
         : "<b>Shared host code: not set.</b> Only you (with the admin token) and the people below, each with their own code, can start Huddles and Plan Rooms.";
-      const hosts = r.body.hosts;
-      $("hostsEmpty").textContent = hosts.length ? "" : "No personal host codes issued.";
+      $("hostsEmpty").textContent = hosts.length ? "" : (lists.hosts.length ? "No matching hosts." : "No personal host codes issued.");
       $("hostsBody").innerHTML = hosts.map((h) => `
         <tr><td><code>${esc(h.identity)}</code></td><td>${when(h.addedAt, "date")}</td><td class="muted">${esc(h.addedBy)}</td>
         <td class="actions"><button class="danger" data-act="remove-host" data-id="${esc(h.identity)}">Remove</button></td></tr>`).join("");
@@ -413,17 +660,24 @@
     if (!r.ok) return say("huddlesMsg", refusal(r, "loading the Huddles"), "err");
     lists.huddles = r.body.huddles;
     renderHuddles();
+    renderOverview();
   }
 
   function renderHuddles() {
     const all = lists.huddles;
     const showGone = $("showDeletedHuddles").checked;
-    renderIf("huddles", [all, showGone], () => {
+    const q = ($("huddleFilter").value || "").trim().toLowerCase();
+    renderIf("huddles", [all, showGone, q], () => {
       const live = all.filter((h) => h.state !== "purged");
-      const shown = (showGone ? all : live).slice().sort((a, b) => b.createdAt - a.createdAt);
+      const base = showGone ? all : live;
+      const shown = base
+        .filter((h) => !q || h.title.toLowerCase().includes(q) || h.huddleId.toLowerCase().includes(q) || h.host.toLowerCase().includes(q) || (HUDDLE_STATE[h.state] || h.state).toLowerCase().includes(q))
+        .slice()
+        .sort((a, b) => b.createdAt - a.createdAt);
       const gone = all.length - live.length;
+      $("tabBadgeHuddles").textContent = String(live.length);
       $("huddleCount").textContent = `(${live.length}${gone ? `, ${gone} deleted` : ""})`;
-      $("huddlesEmpty").textContent = shown.length ? "" : (all.length ? "No Huddles except deleted ones." : "No Huddles on this server.");
+      $("huddlesEmpty").textContent = shown.length ? "" : (q ? "No matching Huddles." : (all.length ? "No Huddles except deleted ones." : "No Huddles on this server."));
       $("huddlesBody").innerHTML = shown.map((h) => {
         const isGone = h.state === "purged";
         return `<tr class="${isGone ? "gone" : ""}" data-huddle="${esc(h.huddleId)}">
@@ -448,17 +702,24 @@
       $("planroomsStored").innerHTML = `Plan Room files are stored on this server, in <code>${esc(r.body.storedAt.folder)}</code>.`;
     }
     renderPlanrooms();
+    renderOverview();
   }
 
   function renderPlanrooms() {
     const all = lists.planrooms;
     const showGone = $("showDeletedPlanrooms").checked;
-    renderIf("planrooms", [all, showGone], () => {
+    const q = ($("planroomFilter").value || "").trim().toLowerCase();
+    renderIf("planrooms", [all, showGone, q], () => {
       const live = all.filter((p) => p.state !== "deleted");
-      const shown = (showGone ? all : live).slice().sort((a, b) => b.createdAt - a.createdAt);
+      const base = showGone ? all : live;
+      const shown = base
+        .filter((p) => !q || p.title.toLowerCase().includes(q) || p.planroomId.toLowerCase().includes(q) || p.host.toLowerCase().includes(q))
+        .slice()
+        .sort((a, b) => b.createdAt - a.createdAt);
       const gone = all.length - live.length;
+      $("tabBadgePlanrooms").textContent = String(live.length);
       $("planroomCount").textContent = `(${live.length}${gone ? `, ${gone} deleted` : ""})`;
-      $("planroomsEmpty").textContent = shown.length ? "" : (all.length ? "No Plan Rooms except deleted ones." : "No Plan Rooms on this server.");
+      $("planroomsEmpty").textContent = shown.length ? "" : (q ? "No matching Plan Rooms." : (all.length ? "No Plan Rooms except deleted ones." : "No Plan Rooms on this server."));
       $("planroomsBody").innerHTML = shown.map((p) => {
         const isGone = p.state === "deleted";
         return `<tr class="${isGone ? "gone" : ""}" data-planroom="${esc(p.planroomId)}">
@@ -551,6 +812,8 @@
   async function loadMail() {
     const r = await call("/admin/mail");
     if (!r.ok) return say("mailMsg", refusal(r, "reading the mail settings"), "err");
+    lastMail = r.body;
+    renderOverview();
     renderIf("mail", r.body, () => {
       $("mailStatus").textContent = r.body.status;
       $("mailOff").innerHTML = r.body.enabled ? "" :
@@ -587,10 +850,21 @@
     box.classList.add("hidden");
   }
 
+  async function copyText(text, btn, fallbackEl) {
+    try {
+      await navigator.clipboard.writeText(text);
+      const prev = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => { if (btn.isConnected && btn.textContent === "Copied") btn.textContent = prev; }, 1600);
+    } catch {
+      if (fallbackEl) getSelection().selectAllChildren(fallbackEl);
+      btn.textContent = "Selected — press Ctrl/⌘ C";
+    }
+  }
+
   async function copyOnce(box, btn) {
-    const text = box.querySelector("[data-secret]").textContent;
-    try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
-    catch { getSelection().selectAllChildren(box.querySelector("[data-secret]")); btn.textContent = "Selected — press Ctrl/⌘ C"; }
+    const el = box.querySelector("[data-secret]");
+    await copyText(el.textContent, btn, el);
   }
 
   function confirmStep({ title, body, ok, danger }) {
@@ -611,10 +885,22 @@
   }
 
   document.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-tab]");
+    if (tab) return void switchTab(tab.dataset.tab);
+    const jump = e.target.closest("[data-jump]");
+    if (jump) return void switchTab(jump.dataset.jump);
     const btn = e.target.closest("[data-act]");
     if (!btn) return;
+    if (btn.tagName === "A") e.preventDefault();
     const id = btn.dataset.id;
     switch (btn.dataset.act) {
+      case "connect": return void saveToken();
+      case "disconnect": return void disconnect();
+      case "refresh": return void refresh();
+      case "make-code": return void makeCode();
+      case "add-member": return void addMember();
+      case "remove-member": return void removeMember(id);
+      case "kick-member": return void kick(btn.dataset.room, btn.dataset.client);
       case "issue-host": return void issueHost(btn);
       case "remove-host": return void removeHost(btn, id);
       case "rekey-huddle": return void rekey("huddle", btn, id);
@@ -624,21 +910,29 @@
       case "mail-test": return void mailTest(btn);
       case "copy-once": return void copyOnce(btn.closest(".once"), btn);
       case "close-once": return void closeOnce(btn.closest(".once"));
+      case "copy-text": return void copyText(btn.dataset.copy || "", btn);
     }
   });
   document.addEventListener("change", (e) => {
     if (e.target.dataset && e.target.dataset.act === "rerender") { renderHuddles(); renderPlanrooms(); }
   });
+  document.addEventListener("input", (e) => {
+    const f = e.target.dataset && e.target.dataset.filter;
+    if (!f) return;
+    if (f === "huddles") renderHuddles();
+    else if (f === "planrooms") renderPlanrooms();
+    else if (f === "hosts") renderHosts();
+    else if ((f === "rooms" || f === "members") && lastState) renderRoomsAndMembers(lastState);
+  });
+  $("tokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
+  $("roomInput").addEventListener("keydown", (e) => { if (e.key === "Enter") makeCode(); });
+  $("mId").addEventListener("keydown", (e) => { if (e.key === "Enter") addMember(); });
   $("hostIdentity").addEventListener("keydown", (e) => { if (e.key === "Enter") issueHost($("issueHostBtn")); });
   $("mailTo").addEventListener("keydown", (e) => { if (e.key === "Enter") mailTest($("mailTestBtn")); });
 
-  function kv(obj) {
-    return Object.entries(obj).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join("");
-  }
   function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
-  function show(id) { $(id).classList.remove("hidden"); }
 
-  if (token) { $("tokenInput").value = token; refresh(); }
+  if (token) { $("tokenInput").value = token; refresh(); } else { probeInfo(); }
   setInterval(() => { if (token) refresh(); }, 5000);
 </script>
 </body>

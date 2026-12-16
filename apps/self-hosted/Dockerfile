@@ -1,16 +1,13 @@
-# Amalgative Server (self-hosted) — the BETA image.
+# Amalgative Server (self-hosted, Apache-2.0).
 #
 # Build from the REPO ROOT (the context must be the root; .dockerignore is there):
-#   docker build -f apps/self-hosted/Dockerfile -t amalgative-server:0.1.0-beta .
-#   docker run -d -p 8788:8788 -v amed-data:/data amalgative-server:0.1.0-beta
+#   docker build -f apps/self-hosted/Dockerfile -t amalgative-server:latest .
+#   docker run -d -p 8788:8788 -v amed-data:/data amalgative-server:latest
 #   docker logs <container>     # first start: host code and admin token, ONCE
 # or: docker compose -f apps/self-hosted/docker-compose.yml up -d --build
 #
-# ⚠⚠ The image runs the SAME esbuild bundle as the download zips, built here by
-# tools/package-server.mjs with the beta build constant baked in. So it needs no
-# licence key, and it stops starting ~120 days after AMED_RELEASED (default: the day
-# the image is built). That date is a BUILD argument and becomes text in the bundle;
-# no runtime environment variable can move it.
+# The image runs the same esbuild bundle as the packaged download zips, built via
+# tools/package-server.mjs with no license key requirement or expiry gate.
 #
 # Settings: environment variables, or /data/server.env, which the first start
 # creates in the volume with a random admin token and host code. A non-empty

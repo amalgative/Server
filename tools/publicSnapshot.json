@@ -1,0 +1,38 @@
+{
+  "_doc": "What tools/publicSnapshot.mjs publishes. EVERY top-level entry of the commit must be named once: in `published` or by an `excluded` pattern without a slash. The tool REFUSES on an entry in neither or in both, so a new internal document cannot slip out unseen. Nested `excluded` patterns (with a slash) drop files inside a published directory.",
+
+  "published": {
+    ".dockerignore": "build: Docker build context exclusions",
+    ".env.example": "docs: example environment configuration",
+    ".github": "CI and release workflows (internal couplings workflow excluded below)",
+    ".gitignore": "build hygiene: what a clone must not commit",
+    "LICENSE": "the Apache-2.0 licence",
+    "NOTICE": "copyright and third-party notice pointer",
+    "README.md": "project overview, licence, and self-hosted instructions",
+    "apps": "application packages (self-hosted, cloud-control-plane, cloud-session-server)",
+    "docs": "public integration and protocol docs (internal licensing notes excluded below)",
+    "infra": "Docker and Terraform deployment definitions",
+    "package-lock.json": "build: workspace dependency lockfile",
+    "package.json": "build: root workspace manifest",
+    "packages": "shared protocol, sync-core, ws-host, storage, and licensing packages",
+    "tools": "packaging, probe, and snapshot hygiene tools",
+    "tsconfig.base.json": "build: shared TypeScript base config",
+    "tsconfig.json": "build: root TypeScript project config"
+  },
+
+  "excluded": [
+    { "path": ".devenv", "reason": "local development environment rig referencing host folders" },
+    { "path": "CLAUDE.md", "reason": "internal session instructions and workspace notes" },
+    { "path": "Last_session.md", "reason": "internal session handoff notes" },
+    { "path": "Licence_ideas.md", "reason": "internal licensing scratch notes" },
+    { "path": "docs/LICENSING.md", "reason": "internal pre-OSS licensing design document" },
+    { "path": ".github/workflows/couplings.yml", "reason": "internal workflow checking out private sibling repositories" }
+  ],
+
+  "secretAllowFiles": [],
+
+  "homePaths": {
+    "_doc": "A home path is /home/<login>/, /var/home/<login>/, /Users/<login>/ or C:\\Users\\<login>\\. The tool refuses on any whose login is not an invented placeholder below, and on the running user's own home in any spelling.",
+    "placeholders": ["me", "you", "someone", "drafter", "user", "ada", "x", "u", "dev", "runner", "l", "plinth"]
+  }
+}
