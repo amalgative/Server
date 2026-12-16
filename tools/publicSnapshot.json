@@ -11,7 +11,7 @@
     "README.md": "project overview, licence, and self-hosted instructions",
     "apps": "application packages (self-hosted, cloud-control-plane, cloud-session-server)",
     "docs": "public integration and protocol docs (internal licensing notes excluded below)",
-    "infra": "Docker and Terraform deployment definitions",
+    "infra": "Docker, reverse-proxy, and Terraform deployment definitions",
     "package-lock.json": "build: workspace dependency lockfile",
     "package.json": "build: root workspace manifest",
     "packages": "shared protocol, sync-core, ws-host, storage, and licensing packages",

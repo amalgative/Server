@@ -35,6 +35,19 @@ AMED_ADMIN_TOKEN=change-me AMED_HOST_CODE=TEAM-CODE npm run self-hosted
 
 See `.env.example` for all configuration options including TLS (`AMED_TLS_CERT` / `AMED_TLS_KEY`), invite-only allowlists (`AMED_ALLOWLIST_ONLY=1`), SMTP email invites (`AMED_SMTP_URL`), Tailscale/NAT `AMED_PUBLIC_URL`, and the optional Web PKI CORS relay (`AMED_PKI_RELAY=1`).
 
+## Prebuilt Releases & GHCR
+
+Standalone release ZIP bundles (Windows x64, macOS Apple Silicon/Intel, Linux x64 — each with a bundled official Node 24 LTS runtime and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/amalgative/Server/releases/latest).
+
+Multi-arch container images (`linux/amd64`, `linux/arm64`) are published to GHCR:
+
+```bash
+docker run -d --name amalgative-server \
+  -p 8788:8788 \
+  -v amed-data:/data \
+  ghcr.io/amalgative/server:latest
+```
+
 ## Docker
 
 Self-hosted Docker Compose:
@@ -45,6 +58,10 @@ docker compose -f apps/self-hosted/docker-compose.yml logs
 ```
 
 On first start, `/data/server.env` is created inside the `amed-data` volume with a generated `AMED_ADMIN_TOKEN` and `AMED_HOST_CODE`. A standalone Dockerfile is at `apps/self-hosted/Dockerfile`, and the multi-node topology is at `infra/docker/Dockerfile` + `infra/docker/docker-compose.cloud.yml`.
+
+## HTTPS Reverse Proxy
+
+For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see the turnkey templates in `infra/proxy/` (`Caddyfile` with automatic Let's Encrypt, `nginx.conf`, and Tailscale Serve instructions).
 
 ## Repository Layout
 

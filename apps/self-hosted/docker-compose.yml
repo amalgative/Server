@@ -7,6 +7,8 @@
 # beside this one to override it; an EMPTY value leaves server.env's value in force.
 services:
   amalgative-server:
+    # Use the prebuilt multi-arch GHCR image, or comment out/build locally from source below:
+    # image: ghcr.io/amalgative/server:latest
     build:
       context: ../..
       dockerfile: apps/self-hosted/Dockerfile

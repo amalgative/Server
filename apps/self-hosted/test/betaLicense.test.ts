@@ -25,7 +25,7 @@ test("source checkout runs open source with no key and no AMED_DEV", () => {
 test("the version has ONE source: apps/self-hosted/package.json", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
   assert.equal(SERVER_VERSION, pkg.version);
-  assert.match(SERVER_VERSION, /^0\.1\.\d+$/, "the server keeps its own 0.1.x line");
+  assert.match(SERVER_VERSION, /^\d+\.\d+\.\d+$/, "the server version is valid semver");
 });
 
 test("packaged release policy never expires and requires no key", () => {

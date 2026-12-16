@@ -1,0 +1,13 @@
+# Turnkey HTTPS reverse proxy for Amalgative Server using Caddy (auto Let's Encrypt).
+# Replace collab.example.com with your domain name.
+#
+# Recommended Amalgative Server environment settings when running behind Caddy:
+#   AMED_PUBLIC_URL=https://collab.example.com
+#   AMED_PKI_RELAY=1              # optional: enables /pki/{tsa,ocsp,crl,aia} for Redline Web
+#
+# Caddy forwards WebSockets (wss://) and X-Forwarded-* headers automatically,
+# and streams large PDF request/response bodies without buffering them on the proxy.
+
+collab.example.com {
+	reverse_proxy 127.0.0.1:8788
+}

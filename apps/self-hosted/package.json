@@ -1,9 +1,9 @@
 {
   "name": "@amalgative/self-hosted",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Self-hosted Amalgative collaboration server (bundled with the paid license).",
+  "description": "Self-hosted Amalgative collaboration server (Apache-2.0 open source).",
   "bin": {
     "amalgative-server": "src/server.ts"
   },
@@ -12,11 +12,11 @@
     "dev": "AMED_DEV=1 node src/server.ts"
   },
   "dependencies": {
-    "@amalgative/licensing": "0.1.0",
-    "@amalgative/protocol": "0.1.0",
-    "@amalgative/storage": "0.1.0",
-    "@amalgative/sync-core": "0.1.0",
-    "@amalgative/ws-host": "0.1.0",
+    "@amalgative/licensing": "0.2.0",
+    "@amalgative/protocol": "0.2.0",
+    "@amalgative/storage": "0.2.0",
+    "@amalgative/sync-core": "0.2.0",
+    "@amalgative/ws-host": "0.2.0",
     "nodemailer": "^10.0.10",
     "ws": "^8.18.0"
   },
