@@ -14,9 +14,9 @@ import type { Server as HttpServer } from "node:http";
 import {
   ClientMsgSchema,
   PROTOCOL_VERSION,
-  SCHEMA_VERSION,
   schemaCompatible,
   parseRoomId,
+  expectedSchemaFor,
   canWrite,
   roleCanWrite,
   type ChatMessage,
@@ -310,8 +310,9 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
         if (msg.protocol !== PROTOCOL_VERSION) {
           return sendError(conn, "bad_message", `protocol ${PROTOCOL_VERSION} required`, true);
         }
-        if (!schemaCompatible(msg.schemaVersion)) {
-          return sendError(conn, "schema_mismatch", `server schema ${SCHEMA_VERSION}`, true);
+        if (!schemaCompatible(msg.schemaVersion, msg.product, msg.productSchemaVersion)) {
+          const expected = expectedSchemaFor(msg.product);
+          return sendError(conn, "schema_mismatch", `server ${msg.product ?? "room"} schema ${expected}`, true);
         }
         const idParts = parseRoomId(msg.room);
         if (!idParts) return sendError(conn, "bad_message", `bad room id: ${msg.room}`, true);
@@ -776,9 +777,13 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
       onClose?.();
       onLeave?.();
       if (joined && roomId) {
-        const room = await manager.get(roomId);
-        room.leave(conn.id);
-        room.broadcastPresence();
+        try {
+          const room = await manager.get(roomId);
+          room.leave(conn.id);
+          room.broadcastPresence();
+        } catch {
+          /* server shutting down / storage already closed */
+        }
       }
     });
 

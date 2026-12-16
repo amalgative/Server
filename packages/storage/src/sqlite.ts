@@ -1570,6 +1570,18 @@ export class SqliteStore
     this.db.prepare("DELETE FROM room_chat WHERE room_id = ?").run(room);
   }
 
+  async listChatRoomStats(): Promise<Array<{ room: string; count: number; lastAt: number }>> {
+    const rows = this.db
+      .prepare("SELECT room_id, COUNT(*) AS cnt, MAX(at) AS last_at FROM room_chat GROUP BY room_id ORDER BY last_at DESC")
+      .all() as Array<{ room_id: string; cnt: number; last_at: number }>;
+    return rows.map((r) => ({ room: r.room_id, count: r.cnt, lastAt: r.last_at }));
+  }
+
+  /** Create a consistent, self-contained SQLite snapshot at `destPath` while WAL is active. */
+  backupTo(destPath: string): void {
+    this.db.prepare("VACUUM INTO ?").run(destPath);
+  }
+
   async close(): Promise<void> {
     this.db.close();
   }

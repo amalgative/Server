@@ -13,7 +13,8 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { createServer as createHttpsServer } from "node:https";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Entitlement } from "@amalgative/licensing";
 import { randomBytes, createHash } from "node:crypto";
@@ -26,12 +27,13 @@ import { createMailer, mailStatusLine, parseMailSettings, TEST_MAIL, type Mailer
 import { RoomManager, DEFAULT_MANAGER_CONFIG } from "@amalgative/sync-core";
 import { attachWsHost, type Authorizer } from "@amalgative/ws-host";
 import { checkRoomCode } from "@amalgative/licensing";
-import { resolveGrant, type Grant } from "@amalgative/protocol";
+import { resolveGrant, type ChatMessage, type Grant } from "@amalgative/protocol";
 import { RoleSchema } from "@amalgative/protocol";
 import {
   ArtifactContentTypeSchema,
   LinkCapabilitySchema,
   MAX_ARTIFACT_BYTES,
+  PRODUCT_SCHEMA_VERSIONS,
   PublishedArtifactSchema,
   PublishedLinkSchema,
   huddleIdOfRoom,
@@ -302,12 +304,14 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
       /* ⚠ Await it: an in-flight sweep would otherwise purge against a closed database. */
       await stopSweeper();
       await stopPlanroomRetention();
-      await manager.shutdown();
-      await store.close();
+      /* ⚠ Stop accepting/serving connections BEFORE shutting down rooms and closing SQLite,
+         so disconnecting sockets / in-flight callbacks never read a closed database. */
       await new Promise<void>((resolve) => {
         httpServer.close(() => resolve());
         httpServer.closeAllConnections?.();
       });
+      await manager.shutdown();
+      await store.close();
     },
   };
 }
@@ -724,6 +728,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       license: "Apache-2.0",
       adminConfigured: !!ctx.config.adminToken,
       pkiRelay: { enabled: !!ctx.config.pkiRelay },
+      schemas: PRODUCT_SCHEMA_VERSIONS,
     });
   }
 
@@ -925,14 +930,101 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       // links, so the record survives; what does not survive is a copy of a
       // programme somebody has explicitly withdrawn, sitting in a store whose
       // purpose is to be readable without an account.
+      const revTime = Date.now();
       void ctx.store
-        .revokeLink(id, Date.now())
+        .revokeLink(id, revTime)
+        .then(() => ctx.store.revokeShare(id, revTime))
         .then(() => ctx.store.deleteArtifact(id))
-        .then(() => json(res, 200, { ok: true }));
+        .then(() => json(res, 200, { ok: true }))
+        .catch(() => json(res, 500, { error: "internal" }));
     });
   }
 
+  if (req.method === "GET" && p === "/admin/chat") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return void ctx.store
+      .listChatRoomStats()
+      .then((rooms) => json(res, 200, { rooms }))
+      .catch(() => json(res, 500, { error: "internal" }));
+  }
+
+  if (req.method === "GET" && p === "/admin/chat/export") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    const room = (url.searchParams.get("room") ?? "").trim();
+    if (!room) return json(res, 400, { error: "room required" });
+    return void exportRoomChat(ctx, room)
+      .then((out) => json(res, 200, out))
+      .catch(() => json(res, 500, { error: "internal" }));
+  }
+
+  if (req.method === "POST" && p === "/admin/chat/clear") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return readBody(req, res, (body) => {
+      const room = typeof (body as { room?: unknown }).room === "string" ? (body as { room: string }).room.trim() : "";
+      if (!room) return json(res, 400, { error: "room required" });
+      void ctx.store
+        .deleteRoomChat(room)
+        .then(() => json(res, 200, { ok: true, room }))
+        .catch(() => json(res, 500, { error: "internal" }));
+    });
+  }
+
+  if (req.method === "POST" && p === "/admin/backup") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    const tmpPath = join(tmpdir(), `amed-backup-${randomBytes(8).toString("hex")}.sqlite`);
+    try {
+      ctx.store.backupTo(tmpPath);
+      const buf = readFileSync(tmpPath);
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "-").slice(0, 19);
+      res.writeHead(200, {
+        "content-type": "application/x-sqlite3",
+        "content-disposition": `attachment; filename="amalgative-backup-${stamp}.sqlite"`,
+        "cache-control": "private, no-store",
+        "content-length": String(buf.length),
+      });
+      res.end(buf);
+    } catch {
+      if (!res.headersSent) json(res, 500, { error: "backup failed" });
+    } finally {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        /* ignore ENOENT */
+      }
+    }
+    return;
+  }
+
   json(res, 404, { error: "not found" });
+}
+
+async function exportRoomChat(
+  ctx: HttpCtx,
+  room: string,
+): Promise<{ room: string; messages: ChatMessage[]; truncated: boolean }> {
+  const EXPORT_CAP = 5000;
+  const messages: ChatMessage[] = [];
+  let before: number | undefined;
+  let truncated = false;
+  for (;;) {
+    const page = await ctx.store.listChatMessages(room, { before, limit: 200 });
+    if (page.messages.length === 0) break;
+    messages.unshift(...page.messages);
+    if (messages.length > EXPORT_CAP) {
+      messages.splice(0, messages.length - EXPORT_CAP);
+      truncated = true;
+      break;
+    }
+    if (messages.length === EXPORT_CAP) {
+      truncated = page.hasMore;
+      break;
+    }
+    if (!page.hasMore) break;
+    const oldestAt = page.messages[0]!.at;
+    if (before !== undefined && oldestAt >= before) break;
+    before = oldestAt;
+  }
+  return { room, messages, truncated };
 }
 
 // ── the Plan Room's HTTP surface (docs/PLANROOM.md) ─────────────────────────
@@ -1000,6 +1092,17 @@ function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, url: URL,
     case "/delete": return post(() => pr.remove({ planroomId, authorization }));
     case "/events":
       return req.method === "GET" ? send(pr.events({ planroomId, authorization })) : json(res, 405, { error: "method not allowed" });
+    case "/chat": {
+      if (req.method === "GET") {
+        const beforeRaw = url.searchParams.get("before");
+        const limitRaw = url.searchParams.get("limit");
+        const before = beforeRaw !== null && /^\d+$/.test(beforeRaw) ? Number(beforeRaw) : undefined;
+        const limit = limitRaw !== null && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+        return send(pr.listChat({ planroomId, authorization, before, limit }));
+      }
+      if (req.method === "POST") return readBody(req, res, (body) => send(pr.postChat({ planroomId, authorization, body })));
+      return json(res, 405, { error: "method not allowed" });
+    }
     case "/shares":
       if (req.method === "GET") return send(pr.listShares({ planroomId, authorization }));
       return post((body) => pr.createShare({ planroomId, authorization, body }));

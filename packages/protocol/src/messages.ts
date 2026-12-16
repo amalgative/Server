@@ -16,11 +16,11 @@
 import { z } from "zod";
 import { MarkupOpSchema } from "./ops.ts";
 import { MarkupSchema, LayerSchema, PageOpSchema, SCHEMA_VERSION } from "./markup.ts";
-import { SheetPresenceSchema } from "./sheet.ts";
+import { SHEET_SCHEMA_VERSION, SheetOpSchema, SheetPresenceSchema, SheetSnapshotSchema } from "./sheet.ts";
 import { HistoryEntrySchema } from "./history.ts";
-import { SheetOpSchema, SheetSnapshotSchema } from "./sheet.ts";
 import { CommentOpSchema, CommentPostOpSchema } from "./comment.ts";
 import {
+  DRAFT_SCHEMA_VERSION,
   DraftBranchSchema,
   DraftDeltaSchema,
   DraftLogEntrySchema,
@@ -30,6 +30,17 @@ import { HuddleStateFrameSchema, RoomStateFrameSchema } from "./huddle.ts";
 import { CHAT_BODY_MAX, ChatMessageSchema } from "./chat.ts";
 
 export const PROTOCOL_VERSION = 1;
+
+/** Client products sharing this collaboration server. */
+export const ClientProductSchema = z.enum(["redline", "draft", "sequence"]);
+export type ClientProduct = z.infer<typeof ClientProductSchema>;
+
+/** Per-product wire schema versions keyed by client product. */
+export const PRODUCT_SCHEMA_VERSIONS: Readonly<Record<ClientProduct, string>> = {
+  redline: SCHEMA_VERSION,
+  draft: DRAFT_SCHEMA_VERSION,
+  sequence: SHEET_SCHEMA_VERSION,
+};
 
 /** A room id and its parsed scope. */
 export const RoomScopeSchema = z.enum(["doc", "project"]);
@@ -93,6 +104,10 @@ export const HelloSchema = z.object({
   /** Stable user identity (e.g. the licensed email) for membership/roles.
    *  Optional/back-compat; self-hosted allowlist mode requires it. */
   identity: z.string().optional(),
+  /** Client product identifier so Draft/Sequence evolve independently of Redline's markup major. */
+  product: ClientProductSchema.optional(),
+  /** Product-specific wire schema version checked when `product` is present. */
+  productSchemaVersion: z.string().min(1).optional(),
 });
 
 export const OpMsgSchema = z.object({
@@ -678,9 +693,23 @@ export function parseRoomId(
   return null;
 }
 
+/** Return the expected wire schema version string for a product (or legacy room schema). */
+export function expectedSchemaFor(product?: ClientProduct): string {
+  return product ? PRODUCT_SCHEMA_VERSIONS[product] : SCHEMA_VERSION;
+}
+
+function majorVersionOf(v: string): number {
+  const head = v.split(".")[0] ?? "";
+  return /^\d+$/.test(head) ? Number(head) : Number.NaN;
+}
+
 /** True when a client's declared schema version is compatible with this server. */
-export function schemaCompatible(clientVersion: string): boolean {
-  const clientMajor = Number(clientVersion.split(".")[0]);
-  const serverMajor = Number(SCHEMA_VERSION.split(".")[0]);
-  return Number.isFinite(clientMajor) && clientMajor === serverMajor;
+export function schemaCompatible(
+  clientVersion: string,
+  product?: ClientProduct,
+  productSchemaVersion?: string,
+): boolean {
+  const clientMajor = majorVersionOf(product ? (productSchemaVersion ?? clientVersion) : clientVersion);
+  const serverMajor = majorVersionOf(expectedSchemaFor(product));
+  return Number.isFinite(clientMajor) && Number.isFinite(serverMajor) && clientMajor === serverMajor;
 }

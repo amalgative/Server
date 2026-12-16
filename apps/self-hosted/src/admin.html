@@ -161,6 +161,7 @@
       <button class="tab" role="tab" id="tab-huddles" data-tab="huddles" aria-selected="false" aria-controls="panel-huddles">Huddles <span class="badge" id="tabBadgeHuddles">0</span></button>
       <button class="tab" role="tab" id="tab-planrooms" data-tab="planrooms" aria-selected="false" aria-controls="panel-planrooms">Plan Rooms <span class="badge" id="tabBadgePlanrooms">0</span></button>
       <button class="tab" role="tab" id="tab-rooms" data-tab="rooms" aria-selected="false" aria-controls="panel-rooms">Live Rooms &amp; Members <span class="badge" id="tabBadgeRooms">0</span></button>
+      <button class="tab" role="tab" id="tab-links" data-tab="links" aria-selected="false" aria-controls="panel-links">Links &amp; Permissions <span class="badge" id="tabBadgeLinks">0</span></button>
       <button class="tab" role="tab" id="tab-hosts" data-tab="hosts" aria-selected="false" aria-controls="panel-hosts">Hosts &amp; Access <span class="badge" id="tabBadgeHosts">0</span></button>
       <button class="tab" role="tab" id="tab-diagnostics" data-tab="diagnostics" aria-selected="false" aria-controls="panel-diagnostics">Email &amp; Diagnostics</button>
     </nav>
@@ -257,6 +258,49 @@
         </div>
         <p class="muted">Set <code>AMED_ALLOWLIST_ONLY=1</code> to require membership; otherwise anyone with a join code joins as <b>editor</b>. Viewer/commenter are read-only.</p>
       </div>
+
+      <div class="card" id="chatCard">
+        <div class="card-head">
+          <h2>Chat threads <span class="count" id="chatCount"></span></h2>
+          <input class="search" id="chatFilter" data-filter="chat" placeholder="Filter by room id…" autocomplete="off" />
+        </div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Room</th><th>Messages</th><th>Last message</th><th></th></tr></thead>
+          <tbody id="chatRoomsBody"></tbody>
+        </table></div>
+        <p class="muted" id="chatRoomsEmpty">No persisted chat threads.</p>
+        <p class="msg" id="chatRoomsMsg" role="status"></p>
+      </div>
+    </section>
+
+    <!-- Links & Permissions -->
+    <section class="tabpanel hidden" id="panel-links" role="tabpanel" aria-labelledby="tab-links">
+      <div class="card" id="linksCard">
+        <div class="card-head">
+          <h2>Published &amp; Share Links <span class="count" id="linksCount"></span></h2>
+          <input class="search" id="linkFilter" data-filter="links" placeholder="Filter by capability, target, or creator…" autocomplete="off" />
+        </div>
+        <p class="lede muted">Published schedule links (<code>/p/</code>), Plan Room shares (<code>/s/</code>), and Huddle download links (<code>/d/</code>). Revoking a link immediately disables access and deletes frozen artifacts or share pins.</p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Type &amp; Target</th><th>Creator</th><th>Status</th><th>Views</th><th></th></tr></thead>
+          <tbody id="linksBody"></tbody>
+        </table></div>
+        <p class="muted" id="linksEmpty">No links minted on this server.</p>
+        <p class="msg" id="linksMsg" role="status"></p>
+      </div>
+
+      <div class="card" id="permCard">
+        <div class="card-head">
+          <h2>Workspace Permissions (Sequence)</h2>
+        </div>
+        <p class="lede muted" id="permSummary">Loading workspace permission model…</p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Kind</th><th>Target / Rule</th><th>Role / Scope</th></tr></thead>
+          <tbody id="permBody"></tbody>
+        </table></div>
+        <p class="muted" id="permEmpty"></p>
+        <p class="msg" id="permMsg" role="status"></p>
+      </div>
     </section>
 
     <!-- Hosts & Access -->
@@ -300,8 +344,12 @@
       </div>
 
       <div class="card" id="diagnosticsCard">
-        <h2>Storage, Endpoints &amp; Web PKI Relay</h2>
+        <div class="card-head">
+          <h2>Storage, Endpoints &amp; Web PKI Relay</h2>
+          <button class="ghost sm" id="backupBtn" data-act="download-backup">Download SQLite backup</button>
+        </div>
         <dl class="kv" id="diagKv"></dl>
+        <p class="msg" id="backupMsg" role="status"></p>
       </div>
     </section>
   </div>
@@ -418,7 +466,7 @@
     $("consoleRoot").classList.remove("hidden");
     $("disconnectBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadMail();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadMail(); loadLinks(); loadPermissions(); loadChatRooms();
 
     renderStatusBar(s);
     renderRoomsAndMembers(s);
@@ -564,7 +612,7 @@
     el.className = "msg" + (kind ? " " + kind : "");
   }
 
-  const lists = { huddles: [], planrooms: [], hosts: [] };
+  const lists = { huddles: [], planrooms: [], hosts: [], links: [], chatRooms: [], permissions: null };
   let lastMail = null;
   const rendered = {};
 
@@ -821,6 +869,191 @@
     });
   }
 
+  async function loadLinks() {
+    const r = await call("/admin/links");
+    if (!r.ok) return say("linksMsg", refusal(r, "loading links"), "err");
+    lists.links = Array.isArray(r.body && r.body.links) ? r.body.links : [];
+    renderLinks();
+  }
+
+  function linkKindLabel(cap) {
+    if (cap === "shareFile") return "Plan Room Share /s/";
+    if (cap === "downloadArtifact") return "Huddle Download /d/";
+    return "Published /p/";
+  }
+
+  function linkStatusOf(l) {
+    if (l.revokedAt) return { label: "Revoked", cls: "gone", live: false };
+    if (l.expiresAt && l.expiresAt <= Date.now()) return { label: "Expired", cls: "gone", live: false };
+    return { label: "Active", cls: "open", live: true };
+  }
+
+  function renderLinks() {
+    const q = ($("linkFilter").value || "").trim().toLowerCase();
+    const activeCount = lists.links.filter((l) => linkStatusOf(l).live).length;
+    $("tabBadgeLinks").textContent = String(activeCount);
+    renderIf("links", [lists.links, q], () => {
+      const shown = lists.links
+        .filter((l) => {
+          const kind = linkKindLabel(l.capability);
+          return !q || kind.toLowerCase().includes(q) || l.capability.toLowerCase().includes(q) || l.targetId.toLowerCase().includes(q) || (l.createdBy || "").toLowerCase().includes(q) || l.id.toLowerCase().includes(q);
+        })
+        .slice()
+        .sort((a, b) => b.createdAt - a.createdAt);
+      $("linksCount").textContent = `(${activeCount} active of ${lists.links.length})`;
+      $("linksEmpty").style.display = shown.length ? "none" : "block";
+      $("linksEmpty").textContent = shown.length ? "" : (lists.links.length ? "No matching links." : "No links minted on this server.");
+      $("linksBody").innerHTML = shown.map((l) => {
+        const st = linkStatusOf(l);
+        const expText = l.expiresAt ? ` · expires ${when(l.expiresAt, "date")}` : "";
+        const flags = [l.hasPassword ? "password" : "", l.noDownload ? "view-only" : ""].filter(Boolean).join(", ");
+        return `<tr class="${st.live ? "" : "gone"}">
+          <td><span class="pill">${esc(linkKindLabel(l.capability))}</span> <code>${esc(l.targetId)}</code><span class="sub"><code>${esc(l.id)}</code>${flags ? ` · ${esc(flags)}` : ""}${expText}</span></td>
+          <td>${esc(l.createdBy || "—")}</td>
+          <td><span class="state ${st.cls}">${st.label}</span></td>
+          <td class="muted">${esc(l.accessCount)}</td>
+          <td class="actions">${st.live ? `<button class="danger" data-act="revoke-link" data-id="${esc(l.id)}">Revoke</button>` : ""}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function revokeAdminLink(btn, id) {
+    const yes = await confirmStep({
+      title: `Revoke link ${id}?`,
+      body: `<p>Anyone opening this link stops being able to view or download it immediately, and any stored published bytes or share pin are removed.</p>`,
+      ok: "Revoke link", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/links/revoke", { method: "POST", body: JSON.stringify({ id }) });
+    btn.disabled = false;
+    if (!r.ok) return say("linksMsg", refusal(r, "revoking the link"), "err");
+    say("linksMsg", `Revoked link ${id}.`, "ok");
+    loadLinks();
+  }
+
+  async function loadPermissions() {
+    const r = await call("/admin/permissions");
+    if (!r.ok) return say("permMsg", refusal(r, "loading workspace permissions"), "err");
+    lists.permissions = r.body;
+    renderPermissions();
+  }
+
+  function renderPermissions() {
+    const data = lists.permissions;
+    if (!data) return;
+    renderIf("permissions", data, () => {
+      const m = data.model;
+      if (!m) {
+        $("permSummary").innerHTML = `Workspace <code>${esc(data.workspaceId || "default")}</code> has no Sequence permission model uploaded yet.`;
+        $("permEmpty").textContent = "Permissions default to room join-code roles until uploaded from Sequence.";
+        $("permBody").innerHTML = "";
+        return;
+      }
+      const assigns = Array.isArray(m.assignments) ? m.assignments : [];
+      const groups = Array.isArray(m.groups) ? m.groups : [];
+      const views = Array.isArray(m.dynamicViews) ? m.dynamicViews : [];
+      $("permSummary").innerHTML = `Workspace <code>${esc(data.workspaceId)}</code> · <b>${assigns.length}</b> assignment${assigns.length === 1 ? "" : "s"}, <b>${groups.length}</b> group${groups.length === 1 ? "" : "s"}, <b>${views.length}</b> dynamic view${views.length === 1 ? "" : "s"}.`;
+      const rows = [
+        ...assigns.map((a) => `<tr><td>Assignment</td><td><code>${esc(a.principal && a.principal.kind)}: ${esc(a.principal && a.principal.id)}</code></td><td><code>${esc(a.role)}</code> · ${esc(a.scope)}${a.objectId ? ` (<code>${esc(a.objectId)}</code>)` : ""}</td></tr>`),
+        ...groups.map((g) => `<tr><td>Group</td><td><b>${esc(g.name || g.id)}</b> <code>${esc(g.id)}</code></td><td class="muted">${(g.memberIds || []).length} member${(g.memberIds || []).length === 1 ? "" : "s"}</td></tr>`),
+        ...views.map((v) => `<tr><td>Dynamic View</td><td><b>${esc(v.name || v.id)}</b> <code>${esc(v.id)}</code></td><td class="muted">${(v.principals || []).length} principal${(v.principals || []).length === 1 ? "" : "s"} · ${(v.columnIds || []).length} column${(v.columnIds || []).length === 1 ? "" : "s"}</td></tr>`),
+      ];
+      $("permEmpty").textContent = rows.length ? "" : "The uploaded permission model contains no assignments, groups, or dynamic views.";
+      $("permBody").innerHTML = rows.join("");
+    });
+  }
+
+  async function loadChatRooms() {
+    const r = await call("/admin/chat");
+    if (!r.ok) return say("chatRoomsMsg", refusal(r, "loading chat threads"), "err");
+    lists.chatRooms = Array.isArray(r.body && r.body.rooms) ? r.body.rooms : [];
+    renderChatRooms();
+  }
+
+  function renderChatRooms() {
+    const q = ($("chatFilter").value || "").trim().toLowerCase();
+    renderIf("chatRooms", [lists.chatRooms, q], () => {
+      const shown = lists.chatRooms.filter((c) => !q || c.room.toLowerCase().includes(q));
+      $("chatCount").textContent = lists.chatRooms.length ? `(${lists.chatRooms.length})` : "";
+      $("chatRoomsEmpty").style.display = shown.length ? "none" : "block";
+      $("chatRoomsEmpty").textContent = shown.length ? "" : (lists.chatRooms.length ? "No matching chat threads." : "No persisted chat threads.");
+      $("chatRoomsBody").innerHTML = shown.map((c) => `
+        <tr>
+          <td><code>${esc(c.room)}</code></td>
+          <td>${esc(c.count)}</td>
+          <td>${when(c.lastAt)}</td>
+          <td class="actions">
+            <button class="ghost" data-act="export-chat" data-id="${esc(c.room)}">Export JSON</button>
+            <button class="danger" data-act="clear-chat" data-id="${esc(c.room)}">Clear</button>
+          </td>
+        </tr>`).join("");
+    });
+  }
+
+  async function exportChat(btn, room) {
+    btn.disabled = true;
+    const r = await call("/admin/chat/export" + "?room=" + encodeURIComponent(room));
+    btn.disabled = false;
+    if (!r.ok) return say("chatRoomsMsg", refusal(r, "exporting chat"), "err");
+    const blob = new Blob([JSON.stringify(r.body, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `chat-${room.replace(/[^a-zA-Z0-9._-]+/g, "_")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    say("chatRoomsMsg", `Exported ${r.body.messages.length} message${r.body.messages.length === 1 ? "" : "s"} from ${room}${r.body.truncated ? " (capped at 5000)" : ""}.`, "ok");
+  }
+
+  async function clearChat(btn, room) {
+    const yes = await confirmStep({
+      title: `Clear chat history for ${room}?`,
+      body: `<p>This permanently deletes every persisted chat message in <code>${esc(room)}</code>. Export the thread first if you want a copy.</p>`,
+      ok: "Clear chat", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/chat/clear", { method: "POST", body: JSON.stringify({ room }) });
+    btn.disabled = false;
+    if (!r.ok) return say("chatRoomsMsg", refusal(r, "clearing chat"), "err");
+    say("chatRoomsMsg", `Cleared chat history for ${room}.`, "ok");
+    loadChatRooms();
+  }
+
+  async function downloadBackup(btn) {
+    btn.disabled = true;
+    say("backupMsg", "Creating SQLite snapshot…");
+    try {
+      const res = await api("/admin/backup", { method: "POST" });
+      if (!res.ok) {
+        let body = null;
+        try { body = await res.json(); } catch { /* not JSON */ }
+        say("backupMsg", refusal({ status: res.status, body }, "creating the backup"), "err");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const disp = res.headers.get("content-disposition") || "";
+      const m = /filename="([^"]+)"/.exec(disp);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = m ? m[1] : "amalgative-backup.sqlite";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      say("backupMsg", `Backup downloaded (${fmtBytes(blob.size)}).`, "ok");
+    } catch {
+      say("backupMsg", refusal({ status: 0, body: null }, "creating the backup"), "err");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function mailTest(btn) {
     const to = $("mailTo").value.trim();
     if (!to) return say("mailMsg", "Type the address to send the test to.", "err");
@@ -907,6 +1140,10 @@
       case "delete-huddle": return void remove("huddle", btn, id);
       case "rekey-planroom": return void rekey("planroom", btn, id);
       case "delete-planroom": return void remove("planroom", btn, id);
+      case "revoke-link": return void revokeAdminLink(btn, id);
+      case "export-chat": return void exportChat(btn, id);
+      case "clear-chat": return void clearChat(btn, id);
+      case "download-backup": return void downloadBackup(btn);
       case "mail-test": return void mailTest(btn);
       case "copy-once": return void copyOnce(btn.closest(".once"), btn);
       case "close-once": return void closeOnce(btn.closest(".once"));
@@ -922,6 +1159,8 @@
     if (f === "huddles") renderHuddles();
     else if (f === "planrooms") renderPlanrooms();
     else if (f === "hosts") renderHosts();
+    else if (f === "links") renderLinks();
+    else if (f === "chat") renderChatRooms();
     else if ((f === "rooms" || f === "members") && lastState) renderRoomsAndMembers(lastState);
   });
   $("tokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });

@@ -33,6 +33,7 @@ import {
   FileNameSchema,
   FilePatchRequestSchema,
   FolderPathSchema,
+  HuddleChatPostRequestSchema,
   JoinPlanroomRequestSchema,
   MoveFolderRequestSchema,
   PlanroomInviteRemoveSchema,
@@ -46,8 +47,10 @@ import {
   hashSecret as tokenHash,
   linkVerdict,
   parsePlanroomShareTarget,
+  planroomControlRoom,
   planroomLinkPrefix,
   planroomShareTarget,
+  type ChatMessage,
   type LinkRefusal,
   isStaleCheckout,
   isWellFormedPlanroomRoom,
@@ -64,6 +67,7 @@ import {
   type WireRole,
 } from "@amalgative/protocol";
 import {
+  hasChatStore,
   isRoomOfPlanroom,
   type PublishedLinkStore,
   type HuddleStore,
@@ -1027,6 +1031,15 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     const planroomId = planroomIdOfRoom(room);
     if (!planroomId) return null;
     const r = parseRoomId(room);
+    if (r?.scope === "project") {
+      if (kind !== "chatSend") return { code: "unauthorized", message: "a Plan Room's control room carries no markups" };
+      const p = await deps.store.getPlanroom(planroomId);
+      if (!p || p.state === "deleted") return { code: "unauthorized", message: "this Plan Room was deleted" };
+      if (!isPlanroomContext(context)) return { code: "unauthorized", message: "not admitted to this Plan Room" };
+      const role = await currentRole(p, context.identity, context.role === "host");
+      if (!role) return { code: "unauthorized", message: "you are no longer in this Plan Room" };
+      return null;
+    }
     if (r?.scope !== "doc") return { code: "unauthorized", message: "a Plan Room's control room carries no markups" };
     /* ⚠ A file room is a MARKUP room: sheet rows, comments and Draft geometry have no place in it. */
     if (kind !== "op") return { code: "unauthorized", message: "a Plan Room file room carries markups only" };
@@ -1103,12 +1116,49 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     return { status: 200, body: { planroomId: p.id, deleted: true, released: released.length } };
   }
 
+  /** List Plan Room control-room chat messages. */
+  async function listChat(a: { planroomId: string; authorization?: string; before?: number; limit?: number }): Promise<Reply> {
+    const g = await asRole(a.authorization, a.planroomId, "open");
+    if (!g.ok) return g.reply;
+    if (!hasChatStore(deps.store)) return { status: 200, body: { messages: [], hasMore: false } };
+    const page = await deps.store.listChatMessages(planroomControlRoom(g.p.id), { before: a.before, limit: a.limit });
+    return { status: 200, body: page };
+  }
+
+  /** Post a chat message to an open Plan Room and fan it out to live control-room peers. */
+  async function postChat(a: { planroomId: string; authorization?: string; body: unknown }): Promise<Reply> {
+    const g = await asRole(a.authorization, a.planroomId, "open");
+    if (!g.ok) return g.reply;
+    const req = HuddleChatPostRequestSchema.safeParse(a.body);
+    if (!req.success) return { status: 400, body: { reason: "message body must be 1–4000 characters" } };
+    const controlRoom = planroomControlRoom(g.p.id);
+    const msg: ChatMessage = {
+      id: req.data.id ?? random(12).toString("hex"),
+      room: controlRoom,
+      sender: g.claims.identity,
+      senderName: g.claims.identity,
+      body: req.data.body,
+      at: now(),
+      ...(req.data.replyTo !== undefined ? { replyTo: req.data.replyTo } : {}),
+      ...(req.data.docId !== undefined ? { docId: req.data.docId } : {}),
+      ...(req.data.page !== undefined ? { page: req.data.page } : {}),
+    };
+    if (hasChatStore(deps.store)) {
+      await deps.store.appendChatMessage(msg);
+    }
+    for (const sub of roomSubs.get(controlRoom) ?? []) {
+      sub.send({ t: "chatMessage", message: msg });
+    }
+    return { status: 201, body: { message: msg } };
+  }
+
   return {
     create, join, summary, getPdf, versions, folderOp, addFile, patchFile, deleteFile,
     checkout, checkin, undoCheckout, breakCheckout,
     createShare, listShares, revokeShare, resolveShare, sweepRetention, startRetention,
     startHuddle, attachFinished, reattach, getMarkupSet, removeMarkupSet,
     listInvites, putInvite, removeInvite, setMode, settings, events, remove,
+    listChat, postChat,
     admitToRoom, onJoin, writeGate, shutdown, adminList, adminRekey, adminRemove,
   };
 }

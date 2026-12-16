@@ -127,6 +127,7 @@ import {
   PLANROOM_SCHEMA_VERSION,
   PLANROOM_STATES,
 } from "../src/planroom.ts";
+import { CHAT_BODY_MAX, ChatMessageSchema } from "../src/chat.ts";
 
 
 /**
@@ -673,6 +674,7 @@ function extractActionMap(src: string, name: string): Record<string, string> | n
 
 const REDLINE_HUDDLE = "amalgative_redline/src/ipc/huddleProtocol.ts";
 const REDLINE_PLANROOM = "amalgative_redline/src/ipc/planroomProtocol.ts";
+const REDLINE_COLLAB = "amalgative_redline/src/ipc/collabProtocol.ts";
 
 test("⚠⚠ (11) Redline's mirrored Huddle protocol matches this repo's schema, enums, and action table", (t) => {
   const src = readSibling(REDLINE_HUDDLE);
@@ -730,4 +732,38 @@ test("⚠⚠ (12) Redline's mirrored Plan Room protocol matches this repo's sche
   assert.ok(actions, "could not find Redline's PLANROOM_ACTIONS — the pattern has gone blind");
   assert.ok(Object.keys(actions!).length >= 15, `only ${Object.keys(actions!).length} Plan Room actions parsed`);
   assert.deepEqual(actions, { ...PLANROOM_ACTIONS }, "Redline's PLANROOM_ACTIONS has drifted from this repo's");
+});
+
+// ---------------------------------------------------------------------------
+// (13) Live Room & Huddle CHAT — `chat.ts` ↔ Redline
+// ---------------------------------------------------------------------------
+
+test("⚠⚠ (13) Redline's mirrored live chat schema and WS frames match this repo's chat.ts", (t) => {
+  const huddleSrc = readSibling(REDLINE_HUDDLE);
+  const collabSrc = readSibling(REDLINE_COLLAB);
+  if (huddleSrc === null || collabSrc === null) {
+    return t.skip(`Redline checkout not present at ${sibling(REDLINE_HUDDLE)}`);
+  }
+
+  assert.ok(
+    decommented(huddleSrc).includes(`CHAT_BODY_MAX = ${CHAT_BODY_MAX}`),
+    `Redline's CHAT_BODY_MAX no longer matches this repo's (${CHAT_BODY_MAX})`,
+  );
+
+  const chatBlock = /export const ChatMessageSchema\s*=\s*z\s*\.object\(\{([\s\S]*?)\}\)/.exec(decommented(huddleSrc));
+  assert.ok(chatBlock, "could not find Redline's ChatMessageSchema block in huddleProtocol.ts");
+  for (const key of Object.keys(ChatMessageSchema.shape)) {
+    assert.ok(
+      new RegExp(`\\b${key}\\s*:`).test(chatBlock![1]!),
+      `Redline's ChatMessageSchema is missing field \`${key}\` from chat.ts`,
+    );
+  }
+
+  const collabSquashed = squash(decommented(collabSrc));
+  for (const tag of ["chatSend", "chatHistoryReq", "chatMessage", "chatHistory"] as const) {
+    assert.ok(
+      collabSquashed.includes(`t:z.literal("${tag}")`),
+      `Redline's collabProtocol.ts no longer declares live chat frame "${tag}"`,
+    );
+  }
 });
