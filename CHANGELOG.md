@@ -2,6 +2,12 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.6
+
+### Added
+- **Local external blob storage (`DiskBlobStore` / `AMED_BLOB_DIR`):** Added atomic content-hashed `DiskBlobStore` in `@amalgative/storage` and `SqliteStore(..., { blobDir })` support (`blob_external` table) so self-hosted deployments can keep large Huddle PDFs, Plan Room versions/markup sets, and Draft Space XREF assets outside `rooms.db` while retaining seamless read-through for pre-existing inline SQLite blobs.
+- **Storage footprint & host composition hooks:** Added `SqliteStore.blobStats()` (`inlineCount`, `inlineBytes`, `externalCount`, `externalBytes`) plus `blobDir` / `blobDirBytes` reporting to `GET /admin/state` and `GET /admin/diagnostics`, and exposed optional `extraCapabilities` (`GET /info`) and `handleExtraHttp` hooks on `SelfHostedExtensions`.
+
 ## 0.2.5
 
 ### Added

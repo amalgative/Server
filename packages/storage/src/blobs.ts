@@ -3,7 +3,9 @@
  * assets. Allows self-hosted SQLite blobs, local-disk stores, or private S3/R2
  * offload adapters to share one Apache-2.0 storage contract.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export interface BlobMeta {
   size: number;
@@ -64,6 +66,87 @@ export class MemoryBlobStore implements BlobStore {
 
   async delete(key: string): Promise<boolean> {
     return this.items.delete(key);
+  }
+}
+
+function isEnoent(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "ENOENT";
+}
+
+/**
+ * Local content-hashed filesystem `BlobStore` for self-hosted `AMED_BLOB_DIR`.
+ * Uses 2-char SHA-256 fanout subdirectories and atomic temp-file renames, with
+ * synchronous methods so SQLite transactions can coordinate metadata safely.
+ */
+export class DiskBlobStore implements BlobStore {
+  readonly rootDir: string;
+
+  constructor(rootDir: string) {
+    this.rootDir = rootDir;
+    mkdirSync(rootDir, { recursive: true });
+  }
+
+  private pathForKey(key: string): { dir: string; file: string } {
+    const hash = createHash("sha256").update(key, "utf8").digest("hex");
+    const dir = join(this.rootDir, hash.slice(0, 2));
+    return { dir, file: join(dir, `${hash}.blob`) };
+  }
+
+  putSync(key: string, bytes: Uint8Array): void {
+    const { dir, file } = this.pathForKey(key);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, bytes);
+    renameSync(tmp, file);
+  }
+
+  getSync(key: string): Uint8Array | null {
+    const { file } = this.pathForKey(key);
+    try {
+      return new Uint8Array(readFileSync(file));
+    } catch (err) {
+      if (isEnoent(err)) return null;
+      throw err;
+    }
+  }
+
+  headSync(key: string): BlobMeta | null {
+    const { file } = this.pathForKey(key);
+    try {
+      const st = statSync(file);
+      const data = readFileSync(file);
+      return { size: st.size, etag: sha256Hex(data) };
+    } catch (err) {
+      if (isEnoent(err)) return null;
+      throw err;
+    }
+  }
+
+  deleteSync(key: string): boolean {
+    const { file } = this.pathForKey(key);
+    try {
+      unlinkSync(file);
+      return true;
+    } catch (err) {
+      if (isEnoent(err)) return false;
+      throw err;
+    }
+  }
+
+  async put(key: string, bytes: Uint8Array, _opts?: { contentType?: string }): Promise<void> {
+    this.putSync(key, bytes);
+  }
+
+  async get(key: string): Promise<Uint8Array | null> {
+    return this.getSync(key);
+  }
+
+  async head(key: string): Promise<BlobMeta | null> {
+    return this.headSync(key);
+  }
+
+  async delete(key: string): Promise<boolean> {
+    return this.deleteSync(key);
   }
 }
 

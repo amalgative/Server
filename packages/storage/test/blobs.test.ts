@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   CloudStore,
+  DiskBlobStore,
   FakePg,
   FakeRedis,
   FakeS3,
@@ -13,6 +14,7 @@ import {
   blobStoreFromS3,
   type S3Like,
 } from "../src/index.ts";
+import { createHash } from "node:crypto";
 
 test("MemoryBlobStore supports put, get, head, delete and isolates buffers", async () => {
   const store = new MemoryBlobStore();
@@ -76,4 +78,90 @@ test("CloudStore and FakeS3 support headBlob/deleteBlob and fallback for minimal
   await adapted.put("x", new Uint8Array([42]));
   assert.equal((await adapted.head("x"))?.size, 1);
   assert.equal(await adapted.delete("x"), false);
+});
+
+test("DiskBlobStore and SqliteStore({ blobDir }) offload blobs cleanly and read legacy inline rows", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "amed-diskblobs-"));
+  const blobDir = join(dir, "blobs");
+  const disk = new DiskBlobStore(blobDir);
+  await disk.put("../traversal/ok.pdf", new Uint8Array([5, 6, 7]));
+  assert.deepEqual(await disk.get("../traversal/ok.pdf"), new Uint8Array([5, 6, 7]));
+  assert.equal((await disk.head("../traversal/ok.pdf"))?.size, 3);
+  assert.equal(await disk.delete("../traversal/ok.pdf"), true);
+  assert.equal(await disk.get("../traversal/ok.pdf"), null);
+
+  // Seed legacy inline blob first, then reopen with blobDir enabled
+  const dbPath = join(dir, "rooms.db");
+  const legacyStore = new SqliteStore(dbPath);
+  await legacyStore.putBlob("legacy/inline", new Uint8Array([1, 2, 3]));
+  assert.equal(legacyStore.blobStats().inlineCount, 1);
+  await legacyStore.close();
+
+  const extStore = new SqliteStore(dbPath, { blobDir });
+  try {
+    // Seamless read-through of legacy inline row
+    assert.deepEqual(await extStore.getBlob("legacy/inline"), new Uint8Array([1, 2, 3]));
+
+    // New Draft Space asset & Huddle doc blobs go to disk, keeping SQLite inline count untouched
+    const pdf = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]);
+    const pdfHash = createHash("sha256").update(pdf).digest("hex");
+    await extStore.createHuddle({
+      id: "hud-aaaaaaaaaaaaaaaa",
+      title: "Offload Review",
+      host: "host@firm.example",
+      hostKeyHash: "hkh",
+      codeHash: "ch",
+      codeLookup: "cl",
+      mode: "open",
+      openRole: "markup",
+      state: "open",
+      round: 0,
+      retentionDays: 30,
+      createdAt: 10,
+      updatedAt: 10,
+    });
+    const added = await extStore.addHuddleDocument(
+      {
+        huddleId: "hud-aaaaaaaaaaaaaaaa",
+        docId: "doc-111122223333",
+        name: "sheet.pdf",
+        pdfHash,
+        bytes: pdf.byteLength,
+        status: "open",
+        addedBy: "host@firm.example",
+        addedAt: 11,
+      },
+      pdf,
+    );
+    assert.equal(added.ok, true);
+    assert.equal(extStore.blobStats().inlineCount, 1);
+    assert.equal(extStore.blobStats().externalCount, 1);
+    assert.equal(extStore.blobStats().externalBytes, pdf.byteLength);
+
+    await extStore.putDraftSpaceAsset(
+      {
+        spaceId: "dr-1111222233334444",
+        assetId: "ast-111122223333",
+        name: "xref.dwg",
+        contentType: "application/octet-stream",
+        sha256: createHash("sha256").update(new Uint8Array([9, 9])).digest("hex"),
+        bytes: 2,
+        uploadedBy: "host@firm.example",
+        uploadedAt: 12,
+      },
+      new Uint8Array([9, 9]),
+    );
+    assert.equal(extStore.blobStats().externalCount, 2);
+
+    // Writing a legacy key migrates it to external disk
+    await extStore.putBlob("legacy/inline", new Uint8Array([1, 2, 3, 4]));
+    assert.equal(extStore.blobStats().inlineCount, 0);
+    assert.equal(extStore.blobStats().externalCount, 3);
+
+    await extStore.deleteHuddle("hud-aaaaaaaaaaaaaaaa");
+    assert.equal(extStore.blobStats().externalCount, 2);
+  } finally {
+    await extStore.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

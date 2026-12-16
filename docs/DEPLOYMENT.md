@@ -50,7 +50,7 @@ Set `AMED_PUBLIC_URL=https://collab.firm.example` so emailed Huddle/Plan Room li
 - **Prometheus Metrics:** Set `AMED_METRICS=1` (scrape `GET /metrics` with `Authorization: Bearer <AMED_ADMIN_TOKEN>`, or set `AMED_METRICS_PUBLIC=1` inside a private monitoring VPC).
 - **Structured Logs:** Set `AMED_LOG_FORMAT=json` for log aggregators (Loki, Datadog, CloudWatch).
 - **Outbound Webhooks & Audit Log:** Add HMAC-SHA256 webhooks and inspect the audit trail under `/admin` → **Email & Diagnostics** (or `/admin/audit`, `/admin/webhooks`).
-- **Scheduled Hot Backups:** Set `AMED_BACKUP_INTERVAL_HOURS=24` and `AMED_BACKUP_KEEP=14` to rotate consistent SQLite snapshots (`VACUUM INTO`) under `${AMED_DATA_DIR}/backups/`. Also set `AMED_STORAGE_WARN_MB` to flag disk growth in `/admin/state`.
+- **Scheduled Hot Backups:** Set `AMED_BACKUP_INTERVAL_HOURS=24` and `AMED_BACKUP_KEEP=14` to rotate consistent SQLite snapshots (`VACUUM INTO`) under `${AMED_DATA_DIR}/backups/`. Set `AMED_BLOB_DIR=/var/lib/amalgative-server/blobs` to store PDFs, Plan Room markup sets, and Draft XREF assets on disk instead of inside `rooms.db` so SQLite backups stay small and fast. Also set `AMED_STORAGE_WARN_MB` to flag disk growth in `/admin/state`.
 
 ---
 

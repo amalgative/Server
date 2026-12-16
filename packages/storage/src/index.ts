@@ -5,6 +5,7 @@
  */
 export type { RoomStore } from "./store.ts";
 export {
+  DiskBlobStore,
   MemoryBlobStore,
   blobStoreFromS3,
   type BlobMeta,

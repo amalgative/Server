@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.5"
+  version: "0.2.6"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on

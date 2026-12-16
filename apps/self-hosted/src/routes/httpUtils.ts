@@ -7,7 +7,7 @@ import { type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createWriteStream, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { Entitlement } from "@amalgative/licensing";
 import { hashSecret, type ChatMessage, type Grant } from "@amalgative/protocol";
 import type { LinkRateLimiter, SqliteStore } from "@amalgative/storage";
@@ -52,6 +52,8 @@ export interface HttpCtx {
   startedAt: number;
   runtime: { port: number; useTls: boolean };
   pkiRelayHandler: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>) | null;
+  extraCapabilities?: Record<string, unknown>;
+  handleExtraHttp?: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean) | null;
 }
 
 export const HTML_SECURITY_HEADERS: Record<string, string> = {
@@ -406,16 +408,35 @@ export function buildReadinessChecks(ctx: HttpCtx, totalBytes: number): Readines
   return items;
 }
 
+export function computeStorageBytes(
+  dataDir: string,
+  blobDir?: string,
+): { dbBytes: number; blobDirBytes: number; totalBytes: number } {
+  const dbBase = join(dataDir, "rooms.db");
+  const dbBytes = fileBytes(dbBase) + fileBytes(`${dbBase}-wal`) + fileBytes(`${dbBase}-shm`);
+  const dataBytes = dirBytes(dataDir);
+  if (!blobDir) {
+    return { dbBytes, blobDirBytes: 0, totalBytes: dataBytes };
+  }
+  const blobDirBytes = dirBytes(blobDir);
+  const rel = relative(resolve(dataDir), resolve(blobDir));
+  const nestedInDataDir = rel === "" || (!rel.startsWith("..") && !rel.startsWith("/") && !rel.startsWith("\\"));
+  return {
+    dbBytes,
+    blobDirBytes,
+    totalBytes: nestedInDataDir ? dataBytes : dataBytes + blobDirBytes,
+  };
+}
+
 export async function buildDiagnosticsBundle(ctx: HttpCtx): Promise<Record<string, unknown>> {
   const now = Date.now();
   const rooms = ctx.manager.describe();
   const clients = rooms.reduce((sum, r) => sum + r.members, 0);
-  const dbBase = join(ctx.config.dataDir, "rooms.db");
-  const dbBytes = fileBytes(dbBase) + fileBytes(`${dbBase}-wal`) + fileBytes(`${dbBase}-shm`);
-  const totalBytes = dirBytes(ctx.config.dataDir);
+  const { dbBytes, blobDirBytes, totalBytes } = computeStorageBytes(ctx.config.dataDir, ctx.config.blobDir);
   const backups = backupStats(ctx.config.dataDir);
   const integrity = ctx.store.quickIntegrityCheck();
   const readiness = buildReadinessChecks(ctx, totalBytes);
+  const blobStats = ctx.store.blobStats();
   const huddlesRes = await ctx.huddles.adminList();
   const planroomsRes = await ctx.planrooms.adminList();
   const draftSpacesRes = await ctx.draftSpaces.adminList();
@@ -431,6 +452,9 @@ export async function buildDiagnosticsBundle(ctx: HttpCtx): Promise<Record<strin
     readiness,
     storage: {
       dbBytes,
+      blobDir: ctx.config.blobDir ?? null,
+      blobDirBytes,
+      blobStats,
       totalBytes,
       backupCount: backups.backupCount,
       latestBackupAt: backups.latestBackupAt ? new Date(backups.latestBackupAt).toISOString() : null,

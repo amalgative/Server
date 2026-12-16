@@ -24,9 +24,8 @@ import { checkLatestRelease } from "../ops.ts";
 import {
   buildDiagnosticsBundle,
   buildReadinessChecks,
-  dirBytes,
+  computeStorageBytes,
   exportRoomChat,
-  fileBytes,
   isAdmin,
   isWorkspaceManager,
   json,
@@ -220,9 +219,8 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     const rooms = ctx.manager.describe();
     const clients = rooms.reduce((sum, r) => sum + r.members, 0);
     const scheme = ctx.runtime.useTls ? "https" : "http";
-    const dbBase = join(ctx.config.dataDir, "rooms.db");
-    const dbBytes = fileBytes(dbBase) + fileBytes(`${dbBase}-wal`) + fileBytes(`${dbBase}-shm`);
-    const totalBytes = dirBytes(ctx.config.dataDir);
+    const { dbBytes, blobDirBytes, totalBytes } = computeStorageBytes(ctx.config.dataDir, ctx.config.blobDir);
+    const blobStats = ctx.store.blobStats();
     const warnMb = ctx.config.storageWarnMb ?? 0;
     const storageWarning = warnMb > 0 && totalBytes >= warnMb * 1024 * 1024;
     const readiness = buildReadinessChecks(ctx, totalBytes);
@@ -233,7 +231,16 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
       allowlistOnly: ctx.config.allowlistOnly,
       startedAt: ctx.startedAt,
       uptimeMs: Math.max(0, Date.now() - ctx.startedAt),
-      storage: { dataDir: ctx.config.dataDir, dbBytes, totalBytes, storageWarnMb: warnMb, storageWarning },
+      storage: {
+        dataDir: ctx.config.dataDir,
+        blobDir: ctx.config.blobDir ?? null,
+        dbBytes,
+        blobDirBytes,
+        blobStats,
+        totalBytes,
+        storageWarnMb: warnMb,
+        storageWarning,
+      },
       urls: {
         publicUrl: ctx.config.publicUrl || null,
         local: `${scheme}://localhost:${ctx.runtime.port}`,

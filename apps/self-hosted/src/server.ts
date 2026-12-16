@@ -88,6 +88,8 @@ export interface SelfHostedExtensions {
   claimsMapper?: ClaimsRoleMapper;
   onRoomEvent?: RoomDomainEventListener;
   onServerEvent?: ServerDomainEventListener;
+  extraCapabilities?: Record<string, unknown>;
+  handleExtraHttp?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean;
 }
 
 /** Build + start the server under Apache-2.0 (no license key required). */
@@ -109,7 +111,11 @@ export async function startSelfHostedServer(
   const mailStatus = mailStatusLine(mailSettings.config);
 
   mkdirSync(config.dataDir, { recursive: true });
-  const store = new SqliteStore(join(config.dataDir, "rooms.db"));
+  const store = new SqliteStore(
+    join(config.dataDir, "rooms.db"),
+    config.blobDir ? { blobDir: config.blobDir } : undefined,
+  );
+  logLine(logFmt, "info", NAME, `blob storage: ${config.blobDir ? `external (${config.blobDir})` : "sqlite (rooms.db)"}`);
   const webhooks = createWebhookService({ store, dev: config.dev, onEvent: extensions?.onServerEvent });
   const metrics = { httpRequestsTotal: 0 };
   const manager = new RoomManager(store, {
@@ -314,6 +320,8 @@ export async function startSelfHostedServer(
       startedAt,
       runtime,
       pkiRelayHandler,
+      extraCapabilities: extensions?.extraCapabilities,
+      handleExtraHttp: extensions?.handleExtraHttp ?? null,
     });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
@@ -718,6 +726,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       pkiRelay: { enabled: !!ctx.config.pkiRelay },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
+      ...(ctx.extraCapabilities ? { capabilities: ctx.extraCapabilities } : {}),
     });
   }
 
@@ -742,6 +751,17 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   if (req.method === "GET" && p === "/workspace/sheets") {
     if (!isWorkspaceManager(req, ctx)) return json(res, 401, { error: "unauthorized" });
     return json(res, 200, { workspaceId: ctx.config.workspaceId, sheets: ctx.store.listSheetRoomsSummary() });
+  }
+
+  if (ctx.handleExtraHttp) {
+    void Promise.resolve(ctx.handleExtraHttp(req, res, url))
+      .then((handled) => {
+        if (!handled && !res.writableEnded) json(res, 404, { error: "not found" });
+      })
+      .catch(() => {
+        if (!res.writableEnded) json(res, 500, { error: "internal" });
+      });
+    return;
   }
 
   json(res, 404, { error: "not found" });

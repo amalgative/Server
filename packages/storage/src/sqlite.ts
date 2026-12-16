@@ -10,7 +10,7 @@
  */
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import type { BlobMeta, BlobStore } from "./blobs.ts";
+import { DiskBlobStore, type BlobMeta, type BlobStore } from "./blobs.ts";
 import {
   WorkspacePermissionsSchema,
   PublishedLinkSchema,
@@ -199,9 +199,12 @@ export class SqliteStore
   implements RoomStore, DraftStore, PermissionStore, PublishedLinkStore, PublishedArtifactStore, SheetHistoryStore, HuddleStore, PlanroomStore, ChatStore
 {
   private readonly db: DatabaseSync;
+  private readonly diskBlobs: DiskBlobStore | null;
 
-  constructor(path: string) {
+  constructor(path: string, opts?: { blobDir?: string }) {
     this.db = new DatabaseSync(path);
+    const blobDir = opts?.blobDir?.trim();
+    this.diskBlobs = blobDir ? new DiskBlobStore(blobDir) : null;
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS rooms (
@@ -219,6 +222,11 @@ export class SqliteStore
       CREATE TABLE IF NOT EXISTS blobs (
         key   TEXT PRIMARY KEY,
         bytes BLOB NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS blob_external (
+        key    TEXT PRIMARY KEY,
+        size   INTEGER NOT NULL,
+        sha256 TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS members (
         id       TEXT PRIMARY KEY,
@@ -689,20 +697,52 @@ export class SqliteStore
     return rows.map((r) => JSON.parse(r.op) as MarkupOp);
   }
 
-  async putBlob(key: string, bytes: Uint8Array): Promise<void> {
+  private writeBlobSync(key: string, bytes: Uint8Array, opts?: { ignoreIfExists?: boolean }): void {
+    if (this.diskBlobs) {
+      if (opts?.ignoreIfExists) {
+        const ext = this.db.prepare("SELECT 1 FROM blob_external WHERE key = ?").get(key);
+        const inline = this.db.prepare("SELECT 1 FROM blobs WHERE key = ?").get(key);
+        if (ext || inline) return;
+      }
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      this.diskBlobs.putSync(key, bytes);
+      this.db
+        .prepare(
+          "INSERT INTO blob_external (key, size, sha256) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256",
+        )
+        .run(key, bytes.byteLength, sha256);
+      this.db.prepare("DELETE FROM blobs WHERE key = ?").run(key);
+      return;
+    }
     this.db
-      .prepare("INSERT INTO blobs (key, bytes) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes")
+      .prepare(
+        opts?.ignoreIfExists
+          ? "INSERT OR IGNORE INTO blobs (key, bytes) VALUES (?, ?)"
+          : "INSERT INTO blobs (key, bytes) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes",
+      )
       .run(key, bytes);
   }
 
-  async getBlob(key: string): Promise<Uint8Array | null> {
+  private readBlobSync(key: string): Uint8Array | null {
+    if (this.diskBlobs) {
+      const ext = this.diskBlobs.getSync(key);
+      if (ext !== null) return ext;
+    }
     const row = this.db.prepare("SELECT bytes FROM blobs WHERE key = ?").get(key) as
       | { bytes: Uint8Array }
       | undefined;
     return row ? row.bytes : null;
   }
 
-  async headBlob(key: string): Promise<BlobMeta | null> {
+  private headBlobSync(key: string): BlobMeta | null {
+    if (this.diskBlobs) {
+      const meta = this.db.prepare("SELECT size, sha256 FROM blob_external WHERE key = ?").get(key) as
+        | { size: number; sha256: string }
+        | undefined;
+      if (meta && this.diskBlobs.headSync(key)) {
+        return { size: Number(meta.size), etag: meta.sha256 };
+      }
+    }
     const row = this.db.prepare("SELECT bytes FROM blobs WHERE key = ?").get(key) as
       | { bytes: Uint8Array }
       | undefined;
@@ -713,9 +753,53 @@ export class SqliteStore
     };
   }
 
+  private deleteBlobSync(key: string): boolean {
+    const c1 = Number(this.db.prepare("DELETE FROM blobs WHERE key = ?").run(key).changes ?? 0);
+    const c2 = Number(this.db.prepare("DELETE FROM blob_external WHERE key = ?").run(key).changes ?? 0);
+    const c3 = this.diskBlobs ? this.diskBlobs.deleteSync(key) : false;
+    return c1 > 0 || c2 > 0 || c3;
+  }
+
+  private deleteBlobsByPrefixSync(prefix: string): void {
+    if (this.diskBlobs) {
+      const rows = this.db
+        .prepare("SELECT key FROM blob_external WHERE substr(key, 1, ?) = ?")
+        .all(prefix.length, prefix) as { key: string }[];
+      this.db.prepare("DELETE FROM blob_external WHERE substr(key, 1, ?) = ?").run(prefix.length, prefix);
+      for (const r of rows) this.diskBlobs.deleteSync(r.key);
+    }
+    this.db.prepare("DELETE FROM blobs WHERE substr(key, 1, ?) = ?").run(prefix.length, prefix);
+  }
+
+  blobStats(): { inlineCount: number; inlineBytes: number; externalCount: number; externalBytes: number } {
+    const inline = this.db
+      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(length(bytes)), 0) AS b FROM blobs")
+      .get() as { n: number; b: number };
+    const ext = this.db
+      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM blob_external")
+      .get() as { n: number; b: number };
+    return {
+      inlineCount: Number(inline.n),
+      inlineBytes: Number(inline.b),
+      externalCount: Number(ext.n),
+      externalBytes: Number(ext.b),
+    };
+  }
+
+  async putBlob(key: string, bytes: Uint8Array): Promise<void> {
+    this.writeBlobSync(key, bytes);
+  }
+
+  async getBlob(key: string): Promise<Uint8Array | null> {
+    return this.readBlobSync(key);
+  }
+
+  async headBlob(key: string): Promise<BlobMeta | null> {
+    return this.headBlobSync(key);
+  }
+
   async deleteBlob(key: string): Promise<boolean> {
-    const res = this.db.prepare("DELETE FROM blobs WHERE key = ?").run(key);
-    return Number(res.changes ?? 0) > 0;
+    return this.deleteBlobSync(key);
   }
 
   asBlobStore(): BlobStore {
@@ -1018,9 +1102,7 @@ export class SqliteStore
       }
       const r = this.db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM huddle_documents WHERE huddle_id = ?").get(d.huddleId) as { p: number };
       const doc: HuddleDocumentRecord = { ...d, position: Number(r.p) };
-      this.db
-        .prepare("INSERT INTO blobs (key, bytes) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes")
-        .run(pdfBlobKey(d.pdfHash), pdf);
+      this.writeBlobSync(pdfBlobKey(d.pdfHash), pdf);
       /* ⚠ A plain INSERT: the id was checked above, and a conflict here must fail loudly, never merge. */
       this.db
         .prepare(
@@ -1266,8 +1348,7 @@ export class SqliteStore
     const released: string[] = [];
     for (const hash of hashes) {
       if (this.pdfReferencesNow(hash) > 0) continue;
-      const res = this.db.prepare("DELETE FROM blobs WHERE key = ?").run(pdfBlobKey(hash));
-      if (Number(res.changes) > 0) released.push(pdfBlobKey(hash));
+      if (this.deleteBlobSync(pdfBlobKey(hash))) released.push(pdfBlobKey(hash));
     }
     return released.sort();
   }
@@ -1292,7 +1373,7 @@ export class SqliteStore
       const released = this.dropHuddleContentsNow(huddleId);
       /* §A5's round archives are this Huddle's alone — not content-addressed, no count. */
       const prefix = huddleBlobPrefix(huddleId);
-      this.db.prepare("DELETE FROM blobs WHERE substr(key, 1, ?) = ?").run(prefix.length, prefix);
+      this.deleteBlobsByPrefixSync(prefix);
 
       const t = tombstoneOf(h, opts.at);
       this.db
@@ -1431,7 +1512,7 @@ export class SqliteStore
         planroomId: f.planroomId, fileId: f.fileId, version: 1, pdfHash: f.pdfHash, bytes: f.bytes, author: f.addedBy, at: f.addedAt,
         ...(f.note ? { note: f.note } : {}),
       };
-      this.db.prepare("INSERT INTO blobs (key, bytes) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes").run(pdfBlobKey(f.pdfHash), pdf);
+      this.writeBlobSync(pdfBlobKey(f.pdfHash), pdf);
       this.db
         .prepare(`INSERT INTO planroom_files (planroom_id, file_id, folder, name, name_key, position, current_version, added_by, added_at)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -1493,7 +1574,7 @@ export class SqliteStore
     const hashes = (this.db.prepare("SELECT DISTINCT pdf_hash FROM planroom_versions WHERE planroom_id = ? AND file_id = ? AND removed_at IS NULL")
       .all(planroomId, fileId) as { pdf_hash: string }[]).map((r) => r.pdf_hash);
     const sets = (this.db.prepare("SELECT id FROM planroom_markup_sets WHERE planroom_id = ? AND file_id = ?").all(planroomId, fileId) as { id: string }[]).map((r) => r.id);
-    for (const id of sets) this.db.prepare("DELETE FROM blobs WHERE key = ?").run(markupSetBlobKey(planroomId, id));
+    for (const id of sets) this.deleteBlobSync(markupSetBlobKey(planroomId, id));
     for (const table of ["planroom_files", "planroom_versions", "planroom_markup_sets", "planroom_reviews", "planroom_shares"]) {
       this.db.prepare(`DELETE FROM ${table} WHERE planroom_id = ? AND file_id = ?`).run(planroomId, fileId);
     }
@@ -1520,8 +1601,7 @@ export class SqliteStore
     const released: string[] = [];
     for (const hash of new Set(hashes)) {
       if (this.pdfReferencesNow(hash) > 0) continue;
-      const res = this.db.prepare("DELETE FROM blobs WHERE key = ?").run(pdfBlobKey(hash));
-      if (Number(res.changes) > 0) released.push(pdfBlobKey(hash));
+      if (this.deleteBlobSync(pdfBlobKey(hash))) released.push(pdfBlobKey(hash));
     }
     return released.sort();
   }
@@ -1560,7 +1640,7 @@ export class SqliteStore
           planroomId, fileId, version: f.currentVersion + 1, pdfHash: v.pdfHash, bytes: v.bytes, author: holder, at: v.at,
           ...(v.note ? { note: v.note } : {}),
         };
-        this.db.prepare("INSERT INTO blobs (key, bytes) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes").run(pdfBlobKey(v.pdfHash), pdf);
+        this.writeBlobSync(pdfBlobKey(v.pdfHash), pdf);
         this.insertVersionNow(version);
       }
       this.db
@@ -1674,7 +1754,7 @@ export class SqliteStore
       /* ⚠ The version must still EXIST; its bytes may have been removed — a markup set about
          a version whose PDF retention took is still the record of what was said about it. */
       if (this.versionLiveNow(m.planroomId, m.fileId, m.version) === "missing") return { ok: false, reason: "missing" };
-      this.db.prepare("INSERT INTO blobs (key, bytes) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes").run(markupSetBlobKey(m.planroomId, m.id), json);
+      this.writeBlobSync(markupSetBlobKey(m.planroomId, m.id), json);
       this.db
         .prepare(`INSERT INTO planroom_markup_sets (id, planroom_id, file_id, version, name, huddle_id, round, doc_id, markups, at)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -1690,7 +1770,7 @@ export class SqliteStore
     return this.inTransaction(() => {
       const res = this.db.prepare("DELETE FROM planroom_markup_sets WHERE planroom_id = ? AND id = ?").run(planroomId, id);
       if (Number(res.changes) === 0) return false;
-      this.db.prepare("DELETE FROM blobs WHERE key = ?").run(markupSetBlobKey(planroomId, id));
+      this.deleteBlobSync(markupSetBlobKey(planroomId, id));
       return true;
     });
   }
@@ -1747,7 +1827,7 @@ export class SqliteStore
       }
       this.dropLinksWithPrefixNow(planroomLinkPrefix(planroomId));
       const own = planroomBlobPrefix(planroomId);
-      this.db.prepare("DELETE FROM blobs WHERE substr(key, 1, ?) = ?").run(own.length, own);
+      this.deleteBlobsByPrefixSync(own);
       const released = this.releaseUnreferencedNow(hashes);
       const t = planroomTombstoneOf(p, at);
       this.db
@@ -2076,9 +2156,7 @@ export class SqliteStore
 
   putDraftSpaceAsset(a: DraftSpaceAssetRecord, bytes: Uint8Array): void {
     this.inTransaction(() => {
-      this.db
-        .prepare("INSERT OR IGNORE INTO blobs (key, bytes) VALUES (?, ?)")
-        .run(`draft-asset/${a.sha256}`, bytes);
+      this.writeBlobSync(`draft-asset/${a.sha256}`, bytes, { ignoreIfExists: true });
       this.db
         .prepare(
           `INSERT INTO draft_space_assets (space_id, asset_id, name, content_type, sha256, bytes, uploaded_by, uploaded_at)
@@ -2122,7 +2200,7 @@ export class SqliteStore
           .prepare("SELECT COUNT(*) AS n FROM draft_space_assets WHERE sha256 = ?")
           .get(a.sha256) as { n: number };
         if (Number(ref.n) === 0) {
-          this.db.prepare("DELETE FROM blobs WHERE key = ?").run(`draft-asset/${a.sha256}`);
+          this.deleteBlobSync(`draft-asset/${a.sha256}`);
         }
       }
       this.db

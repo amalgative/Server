@@ -8,7 +8,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSign, generateKeyPairSync } from "node:crypto";
+import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -359,5 +359,84 @@ test("startSelfHostedServer emits RoomDomainEvent and ServerDomainEvent safely",
     wsPeer.close();
     await server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AMED_BLOB_DIR, extraCapabilities, and handleExtraHttp compose cleanly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "amed-ext-host-"));
+  const blobDir = join(tmpdir(), `amed-ext-blobs-${process.pid}-${Date.now()}`);
+  const server = await startSelfHostedServer(baseConfig(dir, { blobDir }), {
+    extraCapabilities: { customAddon: { enabled: true } },
+    handleExtraHttp(req, res, url) {
+      if (req.method === "GET" && url.pathname === "/custom/ping") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, addon: "custom" }));
+        return true;
+      }
+      return false;
+    },
+  });
+
+  try {
+    const httpUrl = server.url.replace(/^ws/, "http");
+    const info = (await (await fetch(`${httpUrl}/info`)).json()) as { capabilities?: { customAddon?: { enabled: boolean } } };
+    assert.equal(info.capabilities?.customAddon?.enabled, true);
+
+    const customRes = await fetch(`${httpUrl}/custom/ping`);
+    assert.equal(customRes.status, 200);
+    assert.deepEqual(await customRes.json(), { ok: true, addon: "custom" });
+
+    const missRes = await fetch(`${httpUrl}/custom/missing`);
+    assert.equal(missRes.status, 404);
+
+    // Upload a Draft Space asset and confirm it is stored externally and reflected in diagnostics
+    const createRes = await fetch(`${httpUrl}/draft-spaces`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer ext-admin" },
+      body: JSON.stringify({ title: "Site Plan", identity: "planner@firm.example", hostCode: "ext-host" }),
+    });
+    assert.equal(createRes.status, 201);
+    const { code, hostKey } = (await createRes.json()) as { spaceId: string; code: string; hostKey: string };
+
+    const joinRes = await fetch(`${httpUrl}/draft-spaces/join`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, identity: "planner@firm.example", hostKey }),
+    });
+    assert.equal(joinRes.status, 200);
+    const { spaceId, ticket } = (await joinRes.json()) as { spaceId: string; ticket: string };
+
+    const assetBytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const assetSha = createHash("sha256").update(assetBytes).digest("hex");
+    const upRes = await fetch(
+      `${httpUrl}/draft-spaces/${spaceId}/assets?name=xref.dwg&sha256=${assetSha}&contentType=application%2Foctet-stream`,
+      {
+        method: "PUT",
+        headers: { authorization: `Bearer ${ticket}` },
+        body: assetBytes,
+      },
+    );
+    assert.equal(upRes.status, 201);
+
+    const diagRes = await fetch(`${httpUrl}/admin/diagnostics`, {
+      headers: { authorization: "Bearer ext-admin" },
+    });
+    assert.equal(diagRes.status, 200);
+    const diag = (await diagRes.json()) as {
+      storage: {
+        blobDir: string | null;
+        blobDirBytes: number;
+        blobStats: { inlineCount: number; externalCount: number; externalBytes: number };
+      };
+    };
+    assert.equal(diag.storage.blobDir, blobDir);
+    assert.ok(diag.storage.blobDirBytes >= 5);
+    assert.equal(diag.storage.blobStats.inlineCount, 0);
+    assert.equal(diag.storage.blobStats.externalCount, 1);
+    assert.equal(diag.storage.blobStats.externalBytes, 5);
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(blobDir, { recursive: true, force: true });
   }
 });

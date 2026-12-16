@@ -94,6 +94,8 @@ export interface SelfHostedConfig {
   storageWarnMb?: number;
   /** `AMED_AUDIT_RETENTION_DAYS` — days to retain audit log entries during maintenance (default 90; 0 = row-cap only). */
   auditRetentionDays?: number;
+  /** `AMED_BLOB_DIR` — optional external directory for PDF, markup-set, and Draft asset blobs (keeps `rooms.db` small). */
+  blobDir?: string;
 }
 
 function num(v: string | undefined, dflt: number): number {
@@ -154,5 +156,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     backupKeep: num(env.AMED_BACKUP_KEEP, 7),
     storageWarnMb: num(env.AMED_STORAGE_WARN_MB, 0),
     auditRetentionDays: num(env.AMED_AUDIT_RETENTION_DAYS, 90),
+    blobDir: (env.AMED_BLOB_DIR ?? "").trim() || undefined,
   };
 }
