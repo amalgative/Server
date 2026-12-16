@@ -22,12 +22,13 @@ import { z } from "zod";
 import { SqliteStore, LinkRateLimiter } from "@amalgative/storage";
 import { createHuddleService, loadOrCreateHuddleSecret, type HuddleService } from "./huddles.ts";
 import { createPlanroomService, type PlanroomService } from "./planrooms.ts";
+import { createDraftSpaceService, type DraftSpaceService } from "./draftSpaces.ts";
 import { startSweeper } from "./huddleSweeper.ts";
 import { createMailer, mailStatusLine, parseMailSettings, TEST_MAIL, type Mailer } from "./mail.ts";
 import { RoomManager, DEFAULT_MANAGER_CONFIG } from "@amalgative/sync-core";
-import { attachWsHost, type Authorizer } from "@amalgative/ws-host";
+import { attachWsHost, handleRemoteMcpRequest, type Authorizer } from "@amalgative/ws-host";
 import { checkRoomCode } from "@amalgative/licensing";
-import { resolveGrant, type ChatMessage, type Grant } from "@amalgative/protocol";
+import { DENY_ALL, resolveGrant, type ChatMessage, type Grant } from "@amalgative/protocol";
 import { RoleSchema } from "@amalgative/protocol";
 import {
   ArtifactContentTypeSchema,
@@ -38,6 +39,7 @@ import {
   PublishedLinkSchema,
   huddleIdOfRoom,
   planroomIdOfRoom,
+  draftSpaceIdOfRoom,
   WorkspacePermissionsSchema,
   artifactHeaders,
   hashSecret,
@@ -47,6 +49,7 @@ import {
   safeFilename,
 } from "@amalgative/protocol";
 import { loadConfig, type SelfHostedConfig } from "./config.ts";
+import { createAuthService, type AuthHttpResult, type AuthService } from "./auth.ts";
 import { resolveBootLicense, LicenseError, BUILD_POLICY, betaStatusLine } from "./license.ts";
 import { PACKAGED, SERVER_VERSION } from "./build.ts";
 import { prepareLaunch, launchBanner, lanAddresses, type LaunchPlan } from "./firstRun.ts";
@@ -117,6 +120,7 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
     mailer,
   });
   planroomsRef = planrooms;
+  const draftSpaces = createDraftSpaceService({ store, secret, hostCode: config.hostCode ?? "", rooms: manager });
   /* Plan Room retention (docs/PLANROOM.md §6): hourly and at boot, beside Huddle's. */
   const stopPlanroomRetention = planrooms.startRetention();
   /* Retention (§A8): hourly and at boot, purge FINISHED Huddles past their date, and drop
@@ -169,6 +173,35 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
       return planroomVerdict.ok
         ? { ok: true, role: planroomVerdict.role, context: planroomVerdict.context }
         : { ok: false, code: "unauthorized", message: planroomVerdict.message };
+    }
+
+    const draftSpaceVerdict = await draftSpaces.admitToRoom(hello.token, ref.room);
+    if (draftSpaceVerdict) {
+      return draftSpaceVerdict.ok
+        ? { ok: true, role: draftSpaceVerdict.role, identity: draftSpaceVerdict.identity, context: draftSpaceVerdict.context }
+        : { ok: false, code: "unauthorized", message: draftSpaceVerdict.message };
+    }
+
+    const sessionVerdict = auth.verifySession(hello.token);
+    if (sessionVerdict.kind === "invalid") {
+      return { ok: false, code: "unauthorized", message: "invalid or expired session token" };
+    }
+    if (sessionVerdict.kind === "valid") {
+      const vouchedIdentity = sessionVerdict.session.identity;
+      const member = store.getMember(vouchedIdentity);
+      if (config.allowlistOnly && !member) {
+        return { ok: false, code: "unauthorized", message: "not on the allowlist" };
+      }
+      const grant = await sheetGrantFor(vouchedIdentity, ref.room);
+      return {
+        ok: true,
+        role: member?.role ?? "editor",
+        identity: vouchedIdentity,
+        ...(grant ? { grant } : {}),
+      };
+    }
+    if (auth.mode === "required") {
+      return { ok: false, code: "unauthorized", message: "sign-in session token required" };
     }
 
     const expected = roomCodes.get(ref.room) ?? config.joinCode;
@@ -251,7 +284,9 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
   const huddleLimiter = new LinkRateLimiter();
   /* ⚠ And its own again for Plan Room joins — one kind of guessing must not spend another's budget. */
   const planroomLimiter = new LinkRateLimiter();
+  const draftSpaceLimiter = new LinkRateLimiter();
   const pkiLimiter = new LinkRateLimiter();
+  const authLimiter = new LinkRateLimiter();
   const pkiRelayHandler = config.pkiRelay
     ? createPkiRelayHandler({
         origin: config.pkiRelayOrigin,
@@ -260,8 +295,18 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
       })
     : null;
   console.error(`[${NAME}] pki relay: ${pkiRelayHandler ? "on (/pki/{tsa,ocsp,crl,aia})" : "off"}`);
+  const auth = createAuthService({
+    config,
+    store,
+    secret,
+    mailer,
+    publicUrl: mailSettings.config.publicUrl,
+    runtime,
+    limiter: authLimiter,
+  });
+  console.error(`[${NAME}] auth: ${auth.statusLine()}`);
   const handler = (req: IncomingMessage, res: ServerResponse) =>
-    handleHttp(req, res, { manager, config, createRoomCode, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, mailer, mailStatus, startedAt, runtime, pkiRelayHandler });
+    handleHttp(req, res, { manager, config, createRoomCode, sheetGrantFor, entitlement, adminHtml, store, linkLimiter, huddles, huddleLimiter, planrooms, planroomLimiter, draftSpaces, draftSpaceLimiter, auth, mailer, mailStatus, startedAt, runtime, pkiRelayHandler });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
     : createHttpServer(handler);
@@ -272,7 +317,12 @@ export async function startSelfHostedServer(config: SelfHostedConfig): Promise<S
     authorize,
     /* A Plan Room room is decided by the Plan Room (a check-out's lock); every other room by
        Huddle's gate, which answers null for rooms that are not a Huddle's. */
-    writeGate: async (room, kind, context) => (planroomIdOfRoom(room) ? planrooms.writeGate(room, kind, context) : huddles.writeGate(room, kind, context)),
+    writeGate: async (room, kind, context) =>
+      planroomIdOfRoom(room)
+        ? planrooms.writeGate(room, kind, context)
+        : draftSpaceIdOfRoom(room)
+          ? draftSpaces.writeGate(room, kind)
+          : huddles.writeGate(room, kind, context),
     writeGateNow: (room, kind) => huddles.writeGateNow(room, kind),
     /* ⚠ Pushes each person their OWN view of the Huddle as it changes (docs/HUDDLE.md §A10). */
     onJoin: (room, peer, context) => (planroomIdOfRoom(room) ? planrooms.onJoin(room, peer, context) : huddles.onJoin(room, peer, context)),
@@ -321,6 +371,7 @@ interface HttpCtx {
   manager: RoomManager;
   config: SelfHostedConfig;
   createRoomCode: (roomId: string) => string;
+  sheetGrantFor: (identity: string | undefined, roomId: string) => Promise<Grant | null>;
   entitlement: Entitlement;
   adminHtml: string;
   store: SqliteStore;
@@ -335,6 +386,9 @@ interface HttpCtx {
   planrooms: PlanroomService;
   /** Plan Room joins per source address — its own budget. */
   planroomLimiter: LinkRateLimiter;
+  draftSpaces: DraftSpaceService;
+  draftSpaceLimiter: LinkRateLimiter;
+  auth: AuthService;
   startedAt: number;
   runtime: { port: number; useTls: boolean };
   pkiRelayHandler: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>) | null;
@@ -373,6 +427,15 @@ function isAdmin(req: IncomingMessage, ctx: HttpCtx): boolean {
   return !!ctx.config.adminToken && req.headers.authorization === `Bearer ${ctx.config.adminToken}`;
 }
 
+function isWorkspaceManager(req: IncomingMessage, ctx: HttpCtx): boolean {
+  if (isAdmin(req, ctx)) return true;
+  const auth = req.headers.authorization;
+  if (typeof auth !== "string" || !auth.startsWith("Bearer ")) return false;
+  const raw = auth.slice(7).trim();
+  if (!raw) return false;
+  return !!ctx.store.findActiveScopedToken(hashSecret(raw), ctx.config.workspaceId, "workspace-owner");
+}
+
 function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): void {
   const url = new URL(req.url ?? "/", "http://localhost");
   const p = url.pathname;
@@ -398,7 +461,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
    * credentials on would make `*` illegal and, with an echoed origin, would hand
    * exactly that ability to any site the admin happens to have open.
    */
-  if (p === "/admin" || p.startsWith("/admin/")) {
+  if (p === "/admin" || p.startsWith("/admin/") || p === "/workspace" || p.startsWith("/workspace/")) {
     res.setHeader("access-control-allow-origin", "*");
     res.setHeader("vary", "origin");
     if (req.method === "OPTIONS") {
@@ -419,6 +482,21 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       });
       return void res.end();
     }
+  }
+
+  if (p === "/auth" || p.startsWith("/auth/")) {
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("vary", "origin");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-headers": "authorization, content-type",
+        "access-control-max-age": "600",
+        "content-length": "0",
+      });
+      return void res.end();
+    }
+    return handleAuthHttp(req, res, url, ctx);
   }
 
   /*
@@ -470,6 +548,19 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     if (m && !m[1] && req.method === "GET") return void ctx.planrooms.adminList().then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
     if (m && m[1] && req.method === "POST") {
       const run = m[2] === "rekey" ? ctx.planrooms.adminRekey(m[1]) : ctx.planrooms.adminRemove(m[1]);
+      return void run.then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
+    }
+    return json(res, 405, { error: "method not allowed" });
+  }
+
+  /* ── Draft Spaces ────────────────────────────────────────────────────────── */
+  if (p === "/draft-spaces" || p.startsWith("/draft-spaces/")) return handleDraftSpaceHttp(req, res, url, ctx);
+  if (p === "/admin/draft-spaces" || p.startsWith("/admin/draft-spaces/")) {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    const m = /^\/admin\/draft-spaces(?:\/(dr-[a-z2-7]{16})\/(rekey|delete))?$/.exec(p);
+    if (m && !m[1] && req.method === "GET") return void ctx.draftSpaces.adminList().then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
+    if (m && m[1] && req.method === "POST") {
+      const run = m[2] === "rekey" ? ctx.draftSpaces.adminRekey(m[1]) : ctx.draftSpaces.adminRemove(m[1]);
       return void run.then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
     }
     return json(res, 405, { error: "method not allowed" });
@@ -729,6 +820,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       license: "Apache-2.0",
       adminConfigured: !!ctx.config.adminToken,
       pkiRelay: { enabled: !!ctx.config.pkiRelay },
+      auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
     });
   }
@@ -836,7 +928,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
    * one is its own decision.
    */
   if (p === "/admin/permissions") {
-    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    if (!isWorkspaceManager(req, ctx)) return json(res, 401, { error: "unauthorized" });
 
     if (req.method === "GET") {
       return void ctx.store
@@ -897,7 +989,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   }
 
   if (p === "/admin/links") {
-    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    if (!isWorkspaceManager(req, ctx)) return json(res, 401, { error: "unauthorized" });
     if (req.method === "GET") {
       // ⚠ The listing never carries an artifact's bytes — §14.3 wants the link and
       // its access count, and the payload is megabytes per row.
@@ -923,7 +1015,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   }
 
   if (req.method === "POST" && p === "/admin/links/revoke") {
-    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    if (!isWorkspaceManager(req, ctx)) return json(res, 401, { error: "unauthorized" });
     return readBody(req, res, (body) => {
       const id = (body as { id?: string }).id;
       if (!id) return json(res, 400, { error: "id required" });
@@ -938,6 +1030,59 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
         .then(() => ctx.store.deleteArtifact(id))
         .then(() => json(res, 200, { ok: true }))
         .catch(() => json(res, 500, { error: "internal" }));
+    });
+  }
+
+  if (req.method === "GET" && p === "/workspace/sheets") {
+    if (!isWorkspaceManager(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return json(res, 200, { workspaceId: ctx.config.workspaceId, sheets: ctx.store.listSheetRoomsSummary() });
+  }
+
+  if (req.method === "GET" && p === "/admin/owner-tokens") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return json(res, 200, { tokens: ctx.store.listScopedTokens(ctx.config.workspaceId) });
+  }
+
+  if (req.method === "POST" && p === "/admin/owner-tokens") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return readBody(req, res, (body) => {
+      const label = typeof (body as { label?: unknown }).label === "string" ? (body as { label: string }).label.trim() : "";
+      if (!label || label.length > 120) return json(res, 400, { error: "label (1–120 chars) required" });
+      const id = `own-${randomBytes(8).toString("hex")}`;
+      const token = `amw_${randomBytes(24).toString("base64url")}`;
+      ctx.store.createScopedToken({
+        id,
+        label,
+        scope: "workspace-owner",
+        workspaceId: ctx.config.workspaceId,
+        tokenHash: hashSecret(token),
+        createdAt: Date.now(),
+        createdBy: "admin",
+      });
+      return json(res, 201, { id, label, scope: "workspace-owner", workspaceId: ctx.config.workspaceId, token });
+    });
+  }
+
+  if (req.method === "POST" && p === "/admin/owner-tokens/revoke") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return readBody(req, res, (body) => {
+      const id = typeof (body as { id?: unknown }).id === "string" ? (body as { id: string }).id.trim() : "";
+      if (!id) return json(res, 400, { error: "id required" });
+      if (!ctx.store.revokeScopedToken(id, Date.now())) return json(res, 404, { error: "no such token" });
+      return json(res, 200, { ok: true, id });
+    });
+  }
+
+  if (req.method === "GET" && p === "/admin/auth/sessions") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return json(res, 200, ctx.auth.adminListSessions());
+  }
+
+  if (req.method === "POST" && p === "/admin/auth/sessions/revoke") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return readBody(req, res, (body) => {
+      const r = ctx.auth.adminRevokeSession(body);
+      return json(res, r.status, r.body);
     });
   }
 
@@ -996,7 +1141,107 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     return;
   }
 
+  if (req.method === "POST" && p === "/mcp") {
+    if (!isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    return readBody(req, res, (body) => {
+      const rawIdentity = req.headers["x-amalgative-identity"];
+      const identity =
+        typeof rawIdentity === "string" && rawIdentity.trim().length > 0 ? rawIdentity.trim() : "admin";
+      void handleRemoteMcpRequest({
+        body,
+        manager: ctx.manager,
+        resolveCaller: async (roomId) => {
+          if (!roomId) return { identity, grant: DENY_ALL };
+          const grant = (await ctx.sheetGrantFor(identity, roomId)) ?? DENY_ALL;
+          return { identity, grant };
+        },
+      })
+        .then((out) => json(res, out.status, out.body))
+        .catch(() => json(res, 500, { error: "mcp handler failed" }));
+    });
+  }
+
   json(res, 404, { error: "not found" });
+}
+
+function sendAuthResult(res: ServerResponse, r: AuthHttpResult): void {
+  if (r.redirect) {
+    res.writeHead(r.status || 302, { location: r.redirect, ...(r.headers ?? {}) });
+    res.end();
+    return;
+  }
+  if (r.html !== undefined) {
+    const buf = Buffer.from(r.html, "utf8");
+    res.writeHead(r.status, {
+      "content-type": "text/html; charset=utf-8",
+      "content-length": String(buf.length),
+      ...(r.headers ?? {}),
+    });
+    res.end(buf);
+    return;
+  }
+  const buf = Buffer.from(JSON.stringify(r.body ?? {}), "utf8");
+  res.writeHead(r.status, {
+    "content-type": "application/json",
+    "content-length": String(buf.length),
+    ...(r.headers ?? {}),
+  });
+  res.end(buf);
+}
+
+function handleAuthHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
+  const p = url.pathname;
+  const ip = req.socket.remoteAddress ?? "?";
+  const accept = req.headers.accept ?? "";
+  const acceptHtml = !accept.includes("application/json") || accept.includes("text/html");
+
+  if (req.method === "GET" && p === "/auth/config") {
+    return json(res, 200, ctx.auth.publicConfig());
+  }
+  if (req.method === "POST" && p === "/auth/email/start") {
+    return readBody(req, res, (body) => {
+      void ctx.auth
+        .startEmail({ body, ip })
+        .then((r) => sendAuthResult(res, r))
+        .catch(() => json(res, 500, { error: "internal" }));
+    });
+  }
+  if (req.method === "POST" && p === "/auth/email/verify") {
+    return readBody(req, res, (body) => {
+      sendAuthResult(res, ctx.auth.verifyEmail({ body, ip }));
+    });
+  }
+  if (req.method === "GET" && p === "/auth/email/magic") {
+    const token = url.searchParams.get("token") ?? "";
+    return sendAuthResult(res, ctx.auth.consumeMagic({ token, acceptHtml, ip }));
+  }
+  if (req.method === "GET" && p === "/auth/oidc/start") {
+    return void ctx.auth
+      .startOidc({
+        redirect: url.searchParams.get("redirect"),
+        format: url.searchParams.get("format"),
+      })
+      .then((r) => sendAuthResult(res, r))
+      .catch(() => json(res, 500, { error: "internal" }));
+  }
+  if (req.method === "GET" && p === "/auth/oidc/callback") {
+    return void ctx.auth
+      .callbackOidc({
+        code: url.searchParams.get("code"),
+        state: url.searchParams.get("state"),
+        error: url.searchParams.get("error"),
+        acceptHtml,
+      })
+      .then((r) => sendAuthResult(res, r))
+      .catch(() => json(res, 500, { error: "internal" }));
+  }
+  if (req.method === "GET" && p === "/auth/session") {
+    return sendAuthResult(res, ctx.auth.getSession(req.headers.authorization));
+  }
+  if (req.method === "POST" && p === "/auth/logout") {
+    return sendAuthResult(res, ctx.auth.logout(req.headers.authorization));
+  }
+  return json(res, 404, { error: "not found" });
 }
 
 async function exportRoomChat(
@@ -1179,6 +1424,118 @@ function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, url: URL,
       }
     }
   }
+  return json(res, 404, { error: "not found" });
+}
+
+function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
+  const p = url.pathname;
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("vary", "origin");
+  res.setHeader("access-control-expose-headers", "etag");
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+      "access-control-allow-headers": "authorization, content-type, if-none-match",
+      "access-control-max-age": "600",
+      "content-length": "0",
+    });
+    return void res.end();
+  }
+  const ds = ctx.draftSpaces;
+  const authorization = req.headers.authorization;
+  const send = (run: Promise<{ status: number; body: unknown }>) =>
+    void run.then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
+  const cap = (ctx.config.maxPdfMb ?? 250) * 1024 * 1024;
+
+  if (p === "/draft-spaces") {
+    if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+    return readBody(req, res, (body) => send(ds.create(body, { admin: isAdmin(req, ctx) })));
+  }
+  if (p === "/draft-spaces/join") {
+    if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+    if (!ctx.draftSpaceLimiter.allow(`join:${req.socket.remoteAddress ?? "?"}`, Date.now())) {
+      return json(res, 429, { reason: "rate-limited" });
+    }
+    return readBody(req, res, (body) => send(ds.join(body)));
+  }
+
+  const m = /^\/draft-spaces\/(dr-[a-z2-7]{16})(\/.*)?$/.exec(p);
+  if (!m) return json(res, 404, { error: "not found" });
+  const spaceId = m[1]!;
+  const rest = m[2] ?? "";
+
+  if (rest === "" && req.method === "GET") return send(ds.summary({ spaceId, authorization }));
+
+  const post = (fn: (body: unknown) => Promise<{ status: number; body: unknown }>) =>
+    req.method === "POST" ? readBody(req, res, (body) => send(fn(body))) : json(res, 405, { error: "method not allowed" });
+
+  switch (rest) {
+    case "/drawings":
+      return post((body) => ds.createDrawing({ spaceId, authorization, body }));
+    case "/invites":
+      if (req.method === "GET") return send(ds.listInvites({ spaceId, authorization }));
+      return post((body) => ds.putInvite({ spaceId, authorization, body }));
+    case "/invites/remove":
+      return post((body) => ds.removeInvite({ spaceId, authorization, body }));
+    case "/delete":
+      return post(() => ds.remove({ spaceId, authorization }));
+    case "/assets": {
+      if (req.method !== "PUT") return json(res, 405, { error: "method not allowed" });
+      const q = url.searchParams;
+      return readPdfCapped(req, res, cap, (bytes, sha256) =>
+        send(
+          ds.putAsset({
+            spaceId,
+            name: q.get("name"),
+            claimedSha256: q.get("sha256"),
+            contentType: q.get("contentType") ?? (typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : null),
+            bytes,
+            sha256,
+            authorization,
+          }),
+        ),
+      );
+    }
+  }
+
+  const cp = /^\/drawings\/(dwg-[a-z2-7]{12})\/checkpoint$/.exec(rest);
+  if (cp) {
+    const drawingId = cp[1]!;
+    if (req.method === "GET") {
+      const branch = url.searchParams.get("branch")?.trim() || "main";
+      return send(ds.getCheckpoint({ spaceId, drawingId, branch, authorization }));
+    }
+    if (req.method === "PUT") {
+      return readBody(req, res, (body) => send(ds.putCheckpoint({ spaceId, drawingId, authorization, body })));
+    }
+    return json(res, 405, { error: "method not allowed" });
+  }
+
+  const ast = /^\/assets\/(ast-[a-z2-7]{12})$/.exec(rest);
+  if (ast) {
+    if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+    const assetId = ast[1]!;
+    const inm = req.headers["if-none-match"];
+    return void ds
+      .getAsset({ spaceId, assetId, authorization, ifNoneMatch: typeof inm === "string" ? inm : undefined })
+      .then((r) => {
+        if (r.status === 304) {
+          res.writeHead(304, { etag: r.etag! });
+          return void res.end();
+        }
+        if (!r.bytes) return json(res, r.status, r.body);
+        res.writeHead(200, {
+          "content-type": r.contentType ?? "application/octet-stream",
+          "content-length": String(r.bytes.length),
+          etag: r.etag!,
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(Buffer.from(r.bytes));
+      })
+      .catch(() => json(res, 500, { error: "internal" }));
+  }
+
   return json(res, 404, { error: "not found" });
 }
 

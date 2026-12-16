@@ -1331,13 +1331,14 @@ export class Room {
       // before the column gate to avoid.
       const permitted = mayWrite(grant, op);
       if (!permitted.ok) return permitted;
-      // ⚠ A value for a DELETED column is refused (wire 1.3.0) — not stored, not relayed, not in
-      // the op-log, and said back to its author. Sequence's delete takes the column's values with
-      // it and every receiver drops a later one; storing it would hand it back on the next restore
-      // of the column and relay it to peers who would only discard it. Asked after permission, so
-      // it is only ever said about a column this writer may see. A NEWER add lifts it.
-      // ⚠ Not yet the same for rows: a cell for a deleted ROW is still accepted and relayed today.
+      // ⚠ A value for a DELETED column or DELETED row is refused (`column-deleted` /
+      // `row-deleted`) — not stored, not relayed, not in the op-log, and said back to its author.
+      // Sequence's delete takes the column's or row's values with it and every receiver drops a
+      // later one; storing it would hand it back on restore/reconnect and relay it to peers who
+      // would discard it. Asked after permission, so it is only ever said about entities this
+      // writer may see. A NEWER add lifts it.
       if (this.isColumnDeleted(op.sheetId, op.columnId)) return { ok: false, reason: "column-deleted" };
+      if (this.isRowDeleted(op.sheetId, op.rowId)) return { ok: false, reason: "row-deleted" };
       return this.mayWriteDerived(op.sheetId, op.columnId);
     }
     // `mayWrite` needs a column; for row-shaped ops reuse its row and role gates
@@ -1443,6 +1444,10 @@ export class Room {
    */
   private isColumnDeleted(sheetId: string, columnId: string): boolean {
     return this.sheetColumnDefs.get(sheetId, `column:${columnId}`)?.value === null;
+  }
+
+  private isRowDeleted(sheetId: string, rowId: string): boolean {
+    return this.sheetRows.isTombstoned(sheetId, rowId);
   }
 
   private mayWriteDerived(sheetId: string, columnId: string): WriteRefusal {

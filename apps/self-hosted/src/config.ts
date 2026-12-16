@@ -62,11 +62,42 @@ export interface SelfHostedConfig {
   pkiRelayOrigin?: string;
   /** Upstream fetch timeout in ms for the PKI relay (defaults to 15000). */
   pkiRelayTimeoutMs?: number;
+  /** Opt-in identity gate: `"off"` (default when unconfigured), `"optional"`, or `"required"`. */
+  authMode?: "off" | "optional" | "required";
+  /** `AMED_AUTH_EMAIL=1` — enable email magic-link / 6-digit OTP sign-in (requires SMTP). */
+  authEmail?: boolean;
+  /** `AMED_AUTH_ALLOWED_DOMAINS` — comma-separated email domains allowed to sign in. */
+  authAllowedDomains?: string[];
+  /** `AMED_AUTH_SESSION_TTL_HOURS` — lifetime of issued `ams_...` session tokens (default 168). */
+  authSessionTtlHours?: number;
+  /** `AMED_OIDC_ISSUER` — OpenID Connect issuer URL (enables SSO when paired with clientId). */
+  oidcIssuer?: string;
+  /** `AMED_OIDC_CLIENT_ID` — OIDC client identifier. */
+  oidcClientId?: string;
+  /** `AMED_OIDC_CLIENT_SECRET` — optional OIDC client secret (never logged or returned). */
+  oidcClientSecret?: string;
+  /** `AMED_OIDC_SCOPES` — space-separated scopes (default `"openid email profile"`). */
+  oidcScopes?: string;
+  /** `AMED_OIDC_REDIRECT_ORIGINS` — approved browser/app origins for OIDC completion redirects. */
+  oidcAllowedRedirectOrigins?: string[];
 }
 
 function num(v: string | undefined, dflt: number): number {
   const n = Number(v);
   return Number.isFinite(n) && v !== undefined && v !== "" ? n : dflt;
+}
+
+function csvList(v: string | undefined): string[] {
+  return (v ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function parseAuthMode(v: string | undefined): SelfHostedConfig["authMode"] {
+  const s = (v ?? "").trim().toLowerCase();
+  if (s === "off" || s === "optional" || s === "required") return s;
+  return undefined;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConfig {
@@ -93,5 +124,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     pkiRelay: env.AMED_PKI_RELAY === "1",
     pkiRelayOrigin: env.AMED_PKI_RELAY_ORIGIN ?? "*",
     pkiRelayTimeoutMs: num(env.AMED_PKI_RELAY_TIMEOUT_MS, 15_000),
+    authMode: parseAuthMode(env.AMED_AUTH_MODE),
+    authEmail: env.AMED_AUTH_EMAIL === "1",
+    authAllowedDomains: csvList(env.AMED_AUTH_ALLOWED_DOMAINS).map((d) => d.toLowerCase().replace(/^@+/, "")),
+    authSessionTtlHours: num(env.AMED_AUTH_SESSION_TTL_HOURS, 168),
+    oidcIssuer: (env.AMED_OIDC_ISSUER ?? "").trim(),
+    oidcClientId: (env.AMED_OIDC_CLIENT_ID ?? "").trim(),
+    oidcClientSecret: env.AMED_OIDC_CLIENT_SECRET ?? "",
+    oidcScopes: (env.AMED_OIDC_SCOPES ?? "openid email profile").trim(),
+    oidcAllowedRedirectOrigins: csvList(env.AMED_OIDC_REDIRECT_ORIGINS),
   };
 }

@@ -184,6 +184,11 @@ export class LwwCollection<T> {
     return n;
   }
 
+  /** Whether an entity currently has an active delete tombstone. */
+  isTombstoned(scope: string, id: string): boolean {
+    return this.tombstones.get(scope)?.has(id) ?? false;
+  }
+
   /** Count of tombstones awaiting sweep — for tests and metrics. */
   get tombstoneCount(): number {
     let n = 0;

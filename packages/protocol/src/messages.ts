@@ -186,6 +186,7 @@ export const SheetHistoryReqSchema = z.object({
   t: z.literal("sheetHistoryReq"),
   sheetId: z.string().min(1),
   limit: z.number().int().positive().optional(),
+  before: z.number().int().nonnegative().optional(),
 });
 
 /**
@@ -536,6 +537,7 @@ export const SheetHistorySchema = z.object({
   sheetId: z.string().min(1),
   entries: z.array(HistoryEntrySchema),
   total: z.number().int().nonnegative(),
+  hasMore: z.boolean().optional(),
 });
 
 /**

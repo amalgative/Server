@@ -220,6 +220,24 @@
         <p class="muted" id="planroomsEmpty"></p>
         <p class="msg" id="planroomsMsg" role="status"></p>
       </div>
+
+      <div class="card" id="draftSpacesCard">
+        <div class="card-head">
+          <h2>Draft Spaces <span class="count" id="draftSpaceCount"></span></h2>
+          <label class="toggle"><input type="checkbox" id="showDeletedDraftSpaces" data-act="rerender" /><span class="track"></span>Show deleted</label>
+        </div>
+        <p class="lede muted">Shared Draft CAD spaces, drawing branches, VCOMPACT checkpoints, and asset blobs.</p>
+        <div class="toolbar">
+          <input class="search" id="draftSpaceFilter" data-filter="draftspaces" placeholder="Filter by title, ID, or host…" autocomplete="off" />
+        </div>
+        <div class="once hidden" id="draftSpaceOnce" role="status"></div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Draft Space</th><th>Host</th><th>State</th><th>Drawings / Assets</th><th>Created</th><th></th></tr></thead>
+          <tbody id="draftSpacesBody"></tbody>
+        </table></div>
+        <p class="muted" id="draftSpacesEmpty"></p>
+        <p class="msg" id="draftSpacesMsg" role="status"></p>
+      </div>
     </section>
 
     <!-- Live Rooms & Members -->
@@ -301,6 +319,24 @@
         <p class="muted" id="permEmpty"></p>
         <p class="msg" id="permMsg" role="status"></p>
       </div>
+
+      <div class="card" id="ownerTokensCard">
+        <div class="card-head">
+          <h2>Workspace Owner Tokens (Sequence)</h2>
+        </div>
+        <p class="lede muted">Scoped workspace-owner tokens let project leads manage Sequence permissions (<code>/admin/permissions</code>), published <code>/p/</code> links (<code>/admin/links</code>), and <code>/workspace/sheets</code> without holding <code>AMED_ADMIN_TOKEN</code>.</p>
+        <div class="once hidden" id="ownerTokenOnce" role="status"></div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Label &amp; ID</th><th>Scope</th><th>Status</th><th>Created</th><th></th></tr></thead>
+          <tbody id="ownerTokensBody"></tbody>
+        </table></div>
+        <p class="muted" id="ownerTokensEmpty">No workspace-owner tokens minted.</p>
+        <div class="row" style="margin-top:14px">
+          <input id="ownerTokenLabel" placeholder="token label, e.g. Sequence PM" style="flex:1;min-width:220px" autocomplete="off" />
+          <button id="issueOwnerTokenBtn" data-act="issue-owner-token">Mint owner token</button>
+        </div>
+        <p class="msg" id="ownerTokensMsg" role="status"></p>
+      </div>
     </section>
 
     <!-- Hosts & Access -->
@@ -325,6 +361,20 @@
           <button id="issueHostBtn" data-act="issue-host">Issue personal host code</button>
         </div>
         <p class="msg" id="hostsMsg" role="status"></p>
+      </div>
+
+      <div class="card" id="authSessionsCard">
+        <div class="card-head">
+          <h2>Identity &amp; Active Sessions <span class="count" id="authSessionsCount"></span></h2>
+          <input class="search" id="authSessionFilter" data-filter="authsessions" placeholder="Filter by identity or provider…" autocomplete="off" />
+        </div>
+        <p class="lede muted" id="authSummary">Loading server identity configuration…</p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Identity</th><th>Provider</th><th>Status</th><th>Last seen</th><th>Expires</th><th></th></tr></thead>
+          <tbody id="authSessionsBody"></tbody>
+        </table></div>
+        <p class="muted" id="authSessionsEmpty">No identity sessions recorded.</p>
+        <p class="msg" id="authSessionsMsg" role="status"></p>
       </div>
     </section>
 
@@ -466,7 +516,7 @@
     $("consoleRoot").classList.remove("hidden");
     $("disconnectBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadMail(); loadLinks(); loadPermissions(); loadChatRooms();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions();
 
     renderStatusBar(s);
     renderRoomsAndMembers(s);
@@ -612,7 +662,7 @@
     el.className = "msg" + (kind ? " " + kind : "");
   }
 
-  const lists = { huddles: [], planrooms: [], hosts: [], links: [], chatRooms: [], permissions: null };
+  const lists = { huddles: [], planrooms: [], draftSpaces: [], hosts: [], links: [], ownerTokens: [], chatRooms: [], authSessions: [], authConfig: null, permissions: null };
   let lastMail = null;
   const rendered = {};
 
@@ -812,6 +862,18 @@
         <p>Anyone connected now is disconnected. The server keeps only a small record (title, host and when it was deleted), so
         someone with the code is told it was deleted. A drawing that a Huddle also holds stays there.</p>`,
     },
+    draftspace: {
+      noun: "Draft Space", list: () => lists.draftSpaces, idOf: (x) => x.spaceId, once: "draftSpaceOnce", msg: "draftSpacesMsg",
+      rekeyCall: (id) => api(`/admin/draft-spaces/${encodeURIComponent(id)}/rekey`, { method: "POST" }),
+      deleteCall: (id) => api(`/admin/draft-spaces/${encodeURIComponent(id)}/delete`, { method: "POST" }),
+      reload: () => loadDraftSpaces(),
+      deletes: `<ul>
+          <li>every drawing log, branch, and VCOMPACT checkpoint,</li>
+          <li>every uploaded XREF/asset blob, and</li>
+          <li>all invitations.</li>
+        </ul>
+        <p>Anyone connected now is disconnected. The server keeps only a small deleted record, so anyone holding the code is told it was deleted.</p>`,
+    },
   };
 
   async function rekey(kind, btn, id) {
@@ -867,6 +929,96 @@
       $("mailOff").innerHTML = r.body.enabled ? "" :
         "Email is off, so the server sends nothing: every invitation and notice appears as text in the host&rsquo;s Redline for them to send themselves. Set <code>AMED_SMTP_URL</code>, <code>AMED_MAIL_FROM</code> and <code>AMED_PUBLIC_URL</code> and restart the server to turn it on.";
     });
+  }
+
+  async function loadDraftSpaces() {
+    const r = await call("/admin/draft-spaces");
+    if (!r.ok) return say("draftSpacesMsg", refusal(r, "loading Draft Spaces"), "err");
+    lists.draftSpaces = Array.isArray(r.body && r.body.draftSpaces) ? r.body.draftSpaces : [];
+    renderDraftSpaces();
+  }
+
+  function renderDraftSpaces() {
+    const all = lists.draftSpaces;
+    const showGone = $("showDeletedDraftSpaces").checked;
+    const q = ($("draftSpaceFilter").value || "").trim().toLowerCase();
+    renderIf("draftSpaces", [all, showGone, q], () => {
+      const live = all.filter((s) => s.state !== "deleted");
+      const base = showGone ? all : live;
+      const shown = base
+        .filter((s) => !q || s.title.toLowerCase().includes(q) || s.spaceId.toLowerCase().includes(q) || s.host.toLowerCase().includes(q))
+        .slice()
+        .sort((a, b) => b.createdAt - a.createdAt);
+      const gone = all.length - live.length;
+      $("draftSpaceCount").textContent = `(${live.length}${gone ? `, ${gone} deleted` : ""})`;
+      $("draftSpacesEmpty").textContent = shown.length ? "" : (q ? "No matching Draft Spaces." : (all.length ? "No Draft Spaces except deleted ones." : "No Draft Spaces on this server."));
+      $("draftSpacesBody").innerHTML = shown.map((s) => {
+        const isGone = s.state === "deleted";
+        return `<tr class="${isGone ? "gone" : ""}" data-draftspace="${esc(s.spaceId)}">
+          <td>${esc(s.title)}<span class="sub"><code>${esc(s.spaceId)}</code> · ${s.mode === "open" ? "anyone with the code" : "invited people only"}</span></td>
+          <td>${esc(s.host)}</td>
+          <td><span class="state ${isGone ? "gone" : "open"}">${isGone ? `Deleted ${when(s.deletedAt)}` : "Open"}</span></td>
+          <td class="muted">${esc(s.drawings)} / ${esc(s.assets)}</td>
+          <td>${when(s.createdAt, "date")}</td>
+          <td class="actions">${isGone ? "" : `
+            <button class="ghost" data-act="rekey-draftspace" data-id="${esc(s.spaceId)}">New host key</button>
+            <button class="danger" data-act="delete-draftspace" data-id="${esc(s.spaceId)}">Delete</button>`}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function loadOwnerTokens() {
+    const r = await call("/admin/owner-tokens");
+    if (!r.ok) return say("ownerTokensMsg", refusal(r, "loading workspace owner tokens"), "err");
+    lists.ownerTokens = Array.isArray(r.body && r.body.tokens) ? r.body.tokens : [];
+    renderOwnerTokens();
+  }
+
+  function renderOwnerTokens() {
+    renderIf("ownerTokens", lists.ownerTokens, () => {
+      const shown = lists.ownerTokens.slice().sort((a, b) => b.createdAt - a.createdAt);
+      $("ownerTokensEmpty").style.display = shown.length ? "none" : "block";
+      $("ownerTokensBody").innerHTML = shown.map((t) => {
+        const revoked = t.revokedAt !== null && t.revokedAt !== undefined;
+        return `<tr class="${revoked ? "gone" : ""}">
+          <td><b>${esc(t.label)}</b><span class="sub"><code>${esc(t.id)}</code></span></td>
+          <td><code>${esc(t.scope)}</code></td>
+          <td><span class="state ${revoked ? "gone" : "open"}">${revoked ? "Revoked" : "Active"}</span></td>
+          <td>${when(t.createdAt, "date")}</td>
+          <td class="actions">${revoked ? "" : `<button class="danger" data-act="revoke-owner-token" data-id="${esc(t.id)}">Revoke</button>`}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function issueOwnerToken(btn) {
+    const label = $("ownerTokenLabel").value.trim();
+    if (!label) return say("ownerTokensMsg", "Enter a label for the workspace owner token first.", "err");
+    btn.disabled = true;
+    const r = await call("/admin/owner-tokens", { method: "POST", body: JSON.stringify({ label }) });
+    btn.disabled = false;
+    if (!r.ok) return say("ownerTokensMsg", refusal(r, "minting the owner token"), "err");
+    $("ownerTokenLabel").value = "";
+    say("ownerTokensMsg", "");
+    showOnce("ownerTokenOnce", `Workspace owner token for <b>${esc(r.body.label)}</b>`, r.body.token, `
+      <p><b>Shown once.</b> The server stores only its SHA-256 hash. Use this bearer token in Sequence for <code>/admin/permissions</code>, <code>/admin/links</code>, and <code>/workspace/sheets</code> without sharing <code>AMED_ADMIN_TOKEN</code>.</p>`);
+    loadOwnerTokens();
+  }
+
+  async function revokeOwnerToken(btn, id) {
+    const yes = await confirmStep({
+      title: `Revoke owner token ${id}?`,
+      body: `<p>Any Sequence client using this token will lose access to workspace permissions, published links, and sheet discovery immediately.</p>`,
+      ok: "Revoke token", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/owner-tokens/revoke", { method: "POST", body: JSON.stringify({ id }) });
+    btn.disabled = false;
+    if (!r.ok) return say("ownerTokensMsg", refusal(r, "revoking the owner token"), "err");
+    say("ownerTokensMsg", `Revoked owner token ${id}.`, "ok");
+    loadOwnerTokens();
   }
 
   async function loadLinks() {
@@ -1024,6 +1176,63 @@
     loadChatRooms();
   }
 
+  async function loadAuthSessions() {
+    const r = await call("/admin/auth/sessions");
+    if (!r.ok) return say("authSessionsMsg", refusal(r, "loading identity sessions"), "err");
+    lists.authConfig = r.body && r.body.config ? r.body.config : null;
+    lists.authSessions = Array.isArray(r.body && r.body.sessions) ? r.body.sessions : [];
+    renderAuthSessions();
+  }
+
+  function renderAuthSessions() {
+    const cfg = lists.authConfig;
+    const q = ($("authSessionFilter").value || "").trim().toLowerCase();
+    renderIf("authSessions", [cfg, lists.authSessions, q], () => {
+      if (cfg) {
+        const methods = [cfg.emailEnabled ? "Email OTP / Magic-Link" : "", cfg.oidcEnabled ? `OIDC (${cfg.oidcIssuer || "configured"})` : ""].filter(Boolean);
+        const domains = Array.isArray(cfg.allowedDomains) && cfg.allowedDomains.length ? ` · Allowed domains: ${cfg.allowedDomains.map((d) => `<code>${esc(d)}</code>`).join(", ")}` : "";
+        $("authSummary").innerHTML = `Mode: <code>${esc(cfg.mode)}</code> · Providers: ${methods.length ? esc(methods.join(", ")) : "none (legacy join code)"}${domains}`;
+      }
+      const now = Date.now();
+      const shown = lists.authSessions.filter((s) =>
+        !q || s.identity.toLowerCase().includes(q) || (s.name || "").toLowerCase().includes(q) || s.provider.toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
+      const activeCount = lists.authSessions.filter((s) => !s.revokedAt && s.expiresAt > now).length;
+      $("authSessionsCount").textContent = lists.authSessions.length ? `(${activeCount} active of ${lists.authSessions.length})` : "";
+      $("authSessionsEmpty").style.display = shown.length ? "none" : "block";
+      $("authSessionsEmpty").textContent = shown.length ? "" : (lists.authSessions.length ? "No matching sessions." : "No identity sessions recorded.");
+      $("authSessionsBody").innerHTML = shown.map((s) => {
+        const revoked = !!s.revokedAt;
+        const expired = !revoked && s.expiresAt <= now;
+        const stateLabel = revoked ? "Revoked" : expired ? "Expired" : "Active";
+        const stateCls = revoked || expired ? "gone" : "open";
+        const label = s.name ? `${esc(s.name)} (<code>${esc(s.identity)}</code>)` : `<code>${esc(s.identity)}</code>`;
+        return `<tr class="${revoked || expired ? "gone" : ""}">
+          <td>${label}<span class="sub"><code>${esc(s.id)}</code></span></td>
+          <td><code>${esc(s.provider)}</code></td>
+          <td><span class="state ${stateCls}">${stateLabel}</span></td>
+          <td>${when(s.lastSeen)}</td>
+          <td>${when(s.expiresAt)}</td>
+          <td class="actions">${!revoked && !expired ? `<button class="danger" data-act="revoke-auth-session" data-id="${esc(s.id)}">Revoke</button>` : ""}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function revokeAuthSession(btn, id) {
+    const yes = await confirmStep({
+      title: `Revoke session ${id}?`,
+      body: `<p>The signed-in holder will no longer be able to use this session token to join rooms.</p>`,
+      ok: "Revoke session", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/auth/sessions/revoke", { method: "POST", body: JSON.stringify({ id }) });
+    btn.disabled = false;
+    if (!r.ok) return say("authSessionsMsg", refusal(r, "revoking the session"), "err");
+    say("authSessionsMsg", `Revoked session ${id}.`, "ok");
+    loadAuthSessions();
+  }
+
   async function downloadBackup(btn) {
     btn.disabled = true;
     say("backupMsg", "Creating SQLite snapshot…");
@@ -1140,9 +1349,14 @@
       case "delete-huddle": return void remove("huddle", btn, id);
       case "rekey-planroom": return void rekey("planroom", btn, id);
       case "delete-planroom": return void remove("planroom", btn, id);
+      case "rekey-draftspace": return void rekey("draftspace", btn, id);
+      case "delete-draftspace": return void remove("draftspace", btn, id);
+      case "issue-owner-token": return void issueOwnerToken(btn);
+      case "revoke-owner-token": return void revokeOwnerToken(btn, id);
       case "revoke-link": return void revokeAdminLink(btn, id);
       case "export-chat": return void exportChat(btn, id);
       case "clear-chat": return void clearChat(btn, id);
+      case "revoke-auth-session": return void revokeAuthSession(btn, id);
       case "download-backup": return void downloadBackup(btn);
       case "mail-test": return void mailTest(btn);
       case "copy-once": return void copyOnce(btn.closest(".once"), btn);
@@ -1151,22 +1365,25 @@
     }
   });
   document.addEventListener("change", (e) => {
-    if (e.target.dataset && e.target.dataset.act === "rerender") { renderHuddles(); renderPlanrooms(); }
+    if (e.target.dataset && e.target.dataset.act === "rerender") { renderHuddles(); renderPlanrooms(); renderDraftSpaces(); }
   });
   document.addEventListener("input", (e) => {
     const f = e.target.dataset && e.target.dataset.filter;
     if (!f) return;
     if (f === "huddles") renderHuddles();
     else if (f === "planrooms") renderPlanrooms();
+    else if (f === "draftspaces") renderDraftSpaces();
     else if (f === "hosts") renderHosts();
     else if (f === "links") renderLinks();
     else if (f === "chat") renderChatRooms();
+    else if (f === "authsessions") renderAuthSessions();
     else if ((f === "rooms" || f === "members") && lastState) renderRoomsAndMembers(lastState);
   });
   $("tokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
   $("roomInput").addEventListener("keydown", (e) => { if (e.key === "Enter") makeCode(); });
   $("mId").addEventListener("keydown", (e) => { if (e.key === "Enter") addMember(); });
   $("hostIdentity").addEventListener("keydown", (e) => { if (e.key === "Enter") issueHost($("issueHostBtn")); });
+  $("ownerTokenLabel").addEventListener("keydown", (e) => { if (e.key === "Enter") issueOwnerToken($("issueOwnerTokenBtn")); });
   $("mailTo").addEventListener("keydown", (e) => { if (e.key === "Enter") mailTest($("mailTestBtn")); });
 
   function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }

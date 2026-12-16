@@ -438,6 +438,7 @@ export type WriteRefusal =
         | "derived-column"
         | "columns-undeclared"
         | "column-deleted"
+        | "row-deleted"
         | "not-sharer"
         | "too-large";
     };

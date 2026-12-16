@@ -174,7 +174,7 @@ const MAILBOX_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]
 export function isMailbox(s: string): boolean {
   return s.length <= 254 && MAILBOX_RE.test(s);
 }
-const normaliseAddress = (s: string): string => s.trim().toLowerCase();
+export const normaliseAddress = (s: string): string => s.trim().toLowerCase();
 
 function isValidFrom(from: string): boolean {
   /* ⚠ The ONE line-break guard: a From header with a break in it is a second header. */
@@ -202,14 +202,16 @@ export interface MailAudience {
   hostEmail?: string | null | undefined;
 }
 
-export type MailRefusal = "not-an-address" | "not-invited" | "unverified" | "not-the-host";
+export type AnyMailPurpose = MailPurpose | "signIn";
+
+export type MailRefusal = "not-an-address" | "not-invited" | "unverified" | "not-the-host" | "not-allowed";
 
 declare const permitBrand: unique symbol;
 /** Proof that `mayMail` said yes to THIS address for THIS purpose. Single-use. */
 export interface MailPermit {
   readonly [permitBrand]: true;
   readonly to: string;
-  readonly purpose: MailPurpose;
+  readonly purpose: AnyMailPurpose;
 }
 /* ⚠⚠ The registry is what makes a permit unforgeable at runtime. Module-private: nothing
    outside this file can add to it. A WeakSet, so a permit dropped unused is collected. */
@@ -272,10 +274,20 @@ export function mayMail(to: string, purpose: MailPurpose, audience: MailAudience
   return { ok: true, permit };
 }
 
+/** Dedicated permit issuer for opt-in self-hosted sign-in OTP/magic-link mail. */
+export function mayMailSignIn(to: string, opts: { allowed: boolean }): MayMail {
+  const addr = normaliseAddress(to);
+  if (!isMailbox(addr)) return { ok: false, reason: "not-an-address", message: "not a single mail address" };
+  if (!opts.allowed) return { ok: false, reason: "not-allowed", message: "this email address is not permitted to sign in on this server" };
+  const permit = Object.freeze({ to: addr, purpose: "signIn" }) as unknown as MailPermit;
+  issued.add(permit);
+  return { ok: true, permit };
+}
+
 /* ── the five messages (§A9.2) ─────────────────────────────────────────────── */
 
 export interface BuiltMail {
-  kind: MailPurpose | "test";
+  kind: AnyMailPurpose | "test";
   subject: string;
   text: string;
 }
@@ -467,6 +479,24 @@ export interface Mailer {
    * directly, so its route MUST require the admin token; its content is fixed.
    */
   sendTest(to: string): Promise<SendResult>;
+}
+
+/** Sign-in 6-digit OTP and optional one-click magic link email. */
+export function buildSignInMail(i: { code: string; magicUrl?: string | null; expiresMinutes: number }): BuiltMail {
+  const lines = [
+    `Your Amalgative sign-in code is: ${oneLine(i.code)}`,
+    "",
+    `It expires in ${i.expiresMinutes} minutes and works once.`,
+  ];
+  if (i.magicUrl) {
+    lines.push("", "Or open this link in your browser to finish signing in:", `  ${i.magicUrl}`);
+  }
+  lines.push("", "If you did not ask to sign in, you can ignore this email.");
+  return {
+    kind: "signIn",
+    subject: "Your Amalgative sign-in code",
+    text: lines.join("\n"),
+  };
 }
 
 /** The test mail's fixed content — exported so the admin route can say what it sent. */

@@ -63,6 +63,10 @@ On first start, `/data/server.env` is created inside the `amed-data` volume with
 
 For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see the turnkey templates in `infra/proxy/` (`Caddyfile` with automatic Let's Encrypt, `nginx.conf`, and Tailscale Serve instructions).
 
+## Optional Identity (Email OTP & OIDC SSO)
+
+By default, Amalgative Server runs in zero-config LAN join-code mode. Teams needing verifiable user accounts can opt into Email OTP / Magic-Link (`AMED_AUTH_EMAIL=1`) and/or OpenID Connect SSO (`AMED_OIDC_ISSUER`, `AMED_OIDC_CLIENT_ID`). See [docs/IDENTITY.md](docs/IDENTITY.md) for setup details and `/admin` session management.
+
 ## Repository Layout
 
 ```text
@@ -79,6 +83,7 @@ apps/
 docs/
   CLIENT_INTEGRATION.md
   HUDDLE.md
+  IDENTITY.md
   PLANROOM.md
 tools/
   package-server.mjs    cross-platform release zip bundler (Node 24 LTS)

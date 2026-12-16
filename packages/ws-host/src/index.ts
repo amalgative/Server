@@ -4,3 +4,4 @@
  * session-server; parameterized by an `Authorizer`.
  */
 export * from "./host.ts";
+export * from "./remoteMcp.ts";

@@ -27,7 +27,16 @@ export {
   type SheetHistoryStore,
 } from "./sheetHistory.ts";
 export { MemoryStore } from "./memory.ts";
-export { SqliteStore, type MemberRecord } from "./sqlite.ts";
+export {
+  SqliteStore,
+  type MemberRecord,
+  type AuthChallengeRow,
+  type AuthSessionRow,
+  type DraftSpaceRecord,
+  type DraftSpaceInviteRecord,
+  type DraftSpaceDrawingRecord,
+  type DraftSpaceAssetRecord,
+} from "./sqlite.ts";
 export { hasChatStore, CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
 export { CloudStore } from "./cloud.ts";
 export type { PgLike, RedisLike, S3Like, CloudStoreDeps } from "./cloud.ts";

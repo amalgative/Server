@@ -18,8 +18,10 @@ import {
   parseRoomId,
   expectedSchemaFor,
   canWrite,
+  narrowHistory,
   roleCanWrite,
   type ChatMessage,
+  type HistoryEntry,
   type ServerMsg,
   type Presence,
   type ErrorCode,
@@ -44,6 +46,20 @@ function asChatPersistence(s: unknown): ChatPersistence | undefined {
     typeof (s as ChatPersistence).listChatMessages === "function"
   ) {
     return s as ChatPersistence;
+  }
+  return undefined;
+}
+
+export interface SheetHistoryPersistence {
+  historyFor(
+    roomId: string,
+    opts?: { sheetId?: string; limit?: number; before?: number },
+  ): Promise<{ entries: HistoryEntry[]; total: number }>;
+}
+
+function asSheetHistoryPersistence(s: unknown): SheetHistoryPersistence | undefined {
+  if (typeof s === "object" && s !== null && typeof (s as SheetHistoryPersistence).historyFor === "function") {
+    return s as SheetHistoryPersistence;
   }
   return undefined;
 }
@@ -239,6 +255,7 @@ function sendError(conn: Connection, code: ErrorCode, message: string, fatal = f
 export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocketServer {
   const { manager, authorize } = opts;
   const chatStore = opts.chatStore ?? asChatPersistence(manager.getPersistence?.());
+  const historyStore = asSheetHistoryPersistence(manager.getPersistence?.());
   const limits: WsLimits = { ...DEFAULT_LIMITS, ...opts.limits };
   const wss = new WebSocketServer({ server, path: opts.path, maxPayload: limits.maxMessageBytes });
   const alive = new WeakMap<WebSocket, boolean>();
@@ -353,7 +370,7 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
         joinContext = auth.context;
         if (auth.role) canWriteOps = canWrite(auth.role);
 
-        identity = msg.identity;
+        identity = auth.identity ?? msg.identity;
         verifiedIdentity = auth.identity;
         lastPresence = msg.presence;
         conn.setId(msg.clientId);
@@ -518,35 +535,32 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
           return;
         }
         case "sheetHistoryReq": {
-          /**
-           * §13.4's history — `amalgative_manage` D16.
-           *
-           * ⚠⚠ **Served through `room.sheetHistoryFor(grant)` and NEVER from the
-           * store.** History is a second path to the same cell values, so an
-           * unnarrowed read hands a §14.2-filtered reader the whole programme one
-           * entry at a time. The store does not narrow because it has no reader to
-           * narrow for; the room does, and this is the only caller here.
-           *
-           * ⚠ **The grant comes from the ROOM**, exactly as `sheetOp`'s does —
-           * what the host issued at join, never anything in the message. An
-           * ungranted reader resolves to `DENY_ALL` and receives an empty history,
-           * which is the correct answer rather than an error.
-           *
-           * ⚠ **The limit is CLAMPED**, because a client naming its own page size is
-           * a client naming how much memory the server spends on it.
-           *
-           * ⚠ **`total` is what THIS READER may see**, not what the room holds.
-           * Sending the room's true count would tell a subcontractor how many
-           * changes they are not being shown — a row-existence signal with a number
-           * attached.
-           */
-          const visible = room.sheetHistoryFor(room.sheetGrantOf(conn.id), msg.sheetId);
+          const grant = room.sheetGrantOf(conn.id);
+          const memVisible = room.sheetHistoryFor(grant, msg.sheetId);
+          let allVisible: HistoryEntry[];
+          if (historyStore) {
+            const { entries: persisted } = await historyStore.historyFor(roomId!, {
+              sheetId: msg.sheetId,
+              limit: 10_000,
+            });
+            const persistedVisible = narrowHistory(persisted, grant);
+            const byId = new Map<string, HistoryEntry>();
+            for (const e of persistedVisible) byId.set(e.id, e);
+            for (const e of memVisible) byId.set(e.id, e);
+            allVisible = [...byId.values()];
+          } else {
+            allVisible = [...memVisible];
+          }
+          allVisible.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+          const filteredBefore =
+            msg.before !== undefined ? allVisible.filter((e) => e.at < msg.before!) : allVisible;
           const limit = Math.min(msg.limit ?? HISTORY_PAGE, HISTORY_PAGE);
           conn.send({
             t: "sheetHistory",
             sheetId: msg.sheetId,
-            entries: visible.slice(-limit).reverse(),
-            total: visible.length,
+            entries: filteredBefore.slice(0, limit),
+            total: allVisible.length,
+            hasMore: filteredBefore.length > limit,
           });
           return;
         }

@@ -344,3 +344,15 @@ export const DraftSnapshotSchema = z.object({
   nextTag: z.number().int().nonnegative().default(0),
 });
 export type DraftSnapshot = z.infer<typeof DraftSnapshotSchema>;
+
+/** Server-stored compacted VCOMPACT snapshot for fast Draft catch-up above a branch `seq`. */
+export const DraftCheckpointSchema = z
+  .object({
+    branch: z.string().min(1),
+    seq: z.number().int().nonnegative(),
+    createdAt: z.number().int().nonnegative(),
+    createdBy: z.string().min(1),
+    snapshot: z.record(z.unknown()),
+  })
+  .strict();
+export type DraftCheckpoint = z.infer<typeof DraftCheckpointSchema>;

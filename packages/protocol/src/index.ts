@@ -30,6 +30,7 @@ export * from "./comment.ts";
 // amalgative_draft/src/engine/version/versionLog.ts. ⚠ Draft is NOT last-writer-wins:
 // a Draft room appends and orders, and the merge runs on the CLIENT. See the header.
 export * from "./draft.ts";
+export * from "./draftSpaces.ts";
 // §13.4's history — the SIXTH vendored schema (amalgative_manage plan.md D16).
 // Vendored from amalgative_manage/src/model/history.ts. ⚠ Manage owns the SHAPE;
 // this repo owns the CONTENT, because D16 makes the server authoritative. See the

@@ -29,8 +29,18 @@ services:
       # Email (optional; all three, or none). A wrong value stops the server at start-up.
       AMED_SMTP_URL: ${AMED_SMTP_URL:-}
       AMED_MAIL_FROM: ${AMED_MAIL_FROM:-}
-      # Where recipients reach this server — required for links in mail.
+      # Where recipients reach this server — required for links in mail and OIDC callbacks.
       AMED_PUBLIC_URL: ${AMED_PUBLIC_URL:-}
+      # Optional Identity (docs/IDENTITY.md): off by default (LAN join code).
+      AMED_AUTH_MODE: ${AMED_AUTH_MODE:-}
+      AMED_AUTH_EMAIL: ${AMED_AUTH_EMAIL:-}
+      AMED_AUTH_ALLOWED_DOMAINS: ${AMED_AUTH_ALLOWED_DOMAINS:-}
+      AMED_AUTH_SESSION_TTL_HOURS: ${AMED_AUTH_SESSION_TTL_HOURS:-}
+      AMED_OIDC_ISSUER: ${AMED_OIDC_ISSUER:-}
+      AMED_OIDC_CLIENT_ID: ${AMED_OIDC_CLIENT_ID:-}
+      AMED_OIDC_CLIENT_SECRET: ${AMED_OIDC_CLIENT_SECRET:-}
+      AMED_OIDC_SCOPES: ${AMED_OIDC_SCOPES:-}
+      AMED_OIDC_REDIRECT_ORIGINS: ${AMED_OIDC_REDIRECT_ORIGINS:-}
     volumes:
       - amed-data:/data
     restart: unless-stopped

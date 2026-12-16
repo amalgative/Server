@@ -41,7 +41,7 @@ export interface SheetHistoryStore {
    * failure §13.4 exists to prevent. Both numbers travel together so a surface can
    * say what it is not showing.
    */
-  historyFor(roomId: string, opts?: { sheetId?: string; limit?: number }): Promise<{
+  historyFor(roomId: string, opts?: { sheetId?: string; limit?: number; before?: number }): Promise<{
     entries: HistoryEntry[];
     total: number;
   }>;
@@ -73,10 +73,12 @@ export class MemorySheetHistoryStore implements SheetHistoryStore {
 
   async historyFor(
     roomId: string,
-    opts: { sheetId?: string; limit?: number } = {},
+    opts: { sheetId?: string; limit?: number; before?: number } = {},
   ): Promise<{ entries: HistoryEntry[]; total: number }> {
     const all = [...(this.byRoom.get(roomId)?.values() ?? [])].filter(
-      (e) => opts.sheetId === undefined || e.sheetId === opts.sheetId,
+      (e) =>
+        (opts.sheetId === undefined || e.sheetId === opts.sheetId) &&
+        (opts.before === undefined || e.at < opts.before),
     );
     // ⚠ Newest first, and the tie-break is the id so two entries from one commit
     // come back in a stable order rather than whatever the map iterated.

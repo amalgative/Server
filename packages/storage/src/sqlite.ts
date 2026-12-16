@@ -14,10 +14,15 @@ import {
   PublishedLinkSchema,
   PublishedArtifactSchema,
   HistoryEntrySchema,
+  DraftCheckpointSchema,
   DraftLogEntrySchema,
   DraftSnapshotSchema,
+  type DraftCheckpoint,
   type DraftLogEntry,
   type DraftSnapshot,
+  type DraftSpaceInviteRole,
+  type DraftSpaceMode,
+  type DraftSpaceState,
   type MarkupOp,
   type RoomSnapshot,
   type Role,
@@ -28,6 +33,7 @@ import {
   type ChatMessage,
   isWithinFolder,
   parentFolder,
+  parseRoomId,
   planroomControlRoom,
   planroomFileRoom,
   planroomLinkPrefix,
@@ -89,11 +95,79 @@ import type { PermissionStore } from "./permissions.ts";
 import { artifactIsIntact, type PublishedArtifactStore, type PublishedLinkStore } from "./publishedLinks.ts";
 import { DEFAULT_HISTORY_PAGE, type SheetHistoryStore } from "./sheetHistory.ts";
 
+/** Persisted auth challenge (email magic-link / OTP). Secrets are stored hashed only. */
+export interface AuthChallengeRow {
+  id: string;
+  email: string;
+  codeHash: string;
+  magicHash: string;
+  createdAt: number;
+  expiresAt: number;
+  attemptsLeft: number;
+  consumedAt: number | null;
+}
+
+/** Persisted signed-in session token metadata (`token_hash` is never returned by HTTP admin routes). */
+export interface AuthSessionRow {
+  id: string;
+  identity: string;
+  name: string;
+  provider: "email" | "oidc";
+  tokenHash: string;
+  createdAt: number;
+  expiresAt: number;
+  lastSeen: number;
+  revokedAt: number | null;
+}
+
 /** A self-hosted server member (identity + role), persisted alongside rooms. */
 export interface MemberRecord {
   id: string; // stable identity (e.g. email)
   role: Role;
   addedAt: number;
+}
+
+export interface DraftSpaceRecord {
+  id: string;
+  title: string;
+  host: string;
+  hostKeyHash: string;
+  mode: DraftSpaceMode;
+  openRole: "view" | "edit";
+  codeHash: string;
+  codeLookup: string;
+  passwordHash?: string;
+  state: DraftSpaceState;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export interface DraftSpaceInviteRecord {
+  spaceId: string;
+  email: string;
+  role: DraftSpaceInviteRole;
+  invitedAt: number;
+}
+
+export interface DraftSpaceDrawingRecord {
+  spaceId: string;
+  drawingId: string;
+  name: string;
+  roomId: string;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface DraftSpaceAssetRecord {
+  spaceId: string;
+  assetId: string;
+  name: string;
+  contentType: string;
+  sha256: string;
+  bytes: number;
+  uploadedBy: string;
+  uploadedAt: number;
 }
 
 export class SqliteStore
@@ -417,6 +491,92 @@ export class SqliteStore
         page        INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_room_chat_room_at ON room_chat (room_id, at);
+      CREATE TABLE IF NOT EXISTS scoped_tokens (
+        id           TEXT PRIMARY KEY,
+        label        TEXT NOT NULL,
+        scope        TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        token_hash   TEXT NOT NULL UNIQUE,
+        created_at   INTEGER NOT NULL,
+        created_by   TEXT NOT NULL,
+        revoked_at   INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_scoped_tokens_workspace ON scoped_tokens (workspace_id, created_at);
+      CREATE TABLE IF NOT EXISTS draft_checkpoints (
+        room_id    TEXT NOT NULL,
+        branch     TEXT NOT NULL,
+        seq        INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        snapshot   TEXT NOT NULL,
+        PRIMARY KEY (room_id, branch, seq)
+      );
+      CREATE TABLE IF NOT EXISTS draft_spaces (
+        id            TEXT PRIMARY KEY,
+        title         TEXT NOT NULL,
+        host          TEXT NOT NULL,
+        host_key_hash TEXT NOT NULL,
+        mode          TEXT NOT NULL,
+        open_role     TEXT NOT NULL,
+        code_hash     TEXT NOT NULL,
+        code_lookup   TEXT NOT NULL UNIQUE,
+        password_hash TEXT,
+        state         TEXT NOT NULL,
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL,
+        deleted_at    INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS draft_space_invites (
+        space_id   TEXT NOT NULL,
+        email      TEXT NOT NULL,
+        role       TEXT NOT NULL,
+        invited_at INTEGER NOT NULL,
+        PRIMARY KEY (space_id, email)
+      );
+      CREATE TABLE IF NOT EXISTS draft_space_drawings (
+        space_id   TEXT NOT NULL,
+        drawing_id TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        room_id    TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (space_id, drawing_id)
+      );
+      CREATE TABLE IF NOT EXISTS draft_space_assets (
+        space_id     TEXT NOT NULL,
+        asset_id     TEXT NOT NULL,
+        name         TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        sha256       TEXT NOT NULL,
+        bytes        INTEGER NOT NULL,
+        uploaded_by  TEXT NOT NULL,
+        uploaded_at  INTEGER NOT NULL,
+        PRIMARY KEY (space_id, asset_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_draft_assets_sha ON draft_space_assets (sha256);
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        id         TEXT PRIMARY KEY,
+        identity   TEXT NOT NULL,
+        name       TEXT NOT NULL DEFAULT '',
+        provider   TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        last_seen  INTEGER NOT NULL,
+        revoked_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS auth_sessions_identity ON auth_sessions (identity);
+      CREATE TABLE IF NOT EXISTS auth_challenges (
+        id            TEXT PRIMARY KEY,
+        email         TEXT NOT NULL,
+        code_hash     TEXT NOT NULL,
+        magic_hash    TEXT NOT NULL UNIQUE,
+        created_at    INTEGER NOT NULL,
+        expires_at    INTEGER NOT NULL,
+        attempts_left INTEGER NOT NULL,
+        consumed_at   INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS auth_challenges_email ON auth_challenges (email, created_at);
     `);
     /* ⚠ A database created by an earlier build of this branch has `huddles` without the
        column; CREATE IF NOT EXISTS does not add it. Idempotent: checked, then added once. */
@@ -693,11 +853,20 @@ export class SqliteStore
    */
   async historyFor(
     roomId: string,
-    opts: { sheetId?: string; limit?: number } = {},
+    opts: { sheetId?: string; limit?: number; before?: number } = {},
   ): Promise<{ entries: HistoryEntry[]; total: number }> {
     const limit = opts.limit ?? DEFAULT_HISTORY_PAGE;
-    const where = opts.sheetId === undefined ? "room_id = ?" : "room_id = ? AND sheet_id = ?";
-    const args = opts.sheetId === undefined ? [roomId] : [roomId, opts.sheetId];
+    const clauses = ["room_id = ?"];
+    const args: Array<string | number> = [roomId];
+    if (opts.sheetId !== undefined) {
+      clauses.push("sheet_id = ?");
+      args.push(opts.sheetId);
+    }
+    if (opts.before !== undefined) {
+      clauses.push("at < ?");
+      args.push(opts.before);
+    }
+    const where = clauses.join(" AND ");
     const total = this.db
       .prepare(`SELECT COUNT(*) AS n FROM sheet_history WHERE ${where}`)
       .get(...args) as { n: number };
@@ -1582,9 +1751,466 @@ export class SqliteStore
     this.db.prepare("VACUUM INTO ?").run(destPath);
   }
 
+  createScopedToken(rec: {
+    id: string;
+    label: string;
+    scope: "workspace-owner";
+    workspaceId: string;
+    tokenHash: string;
+    createdAt: number;
+    createdBy: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO scoped_tokens (id, label, scope, workspace_id, token_hash, created_at, created_by, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      )
+      .run(rec.id, rec.label, rec.scope, rec.workspaceId, rec.tokenHash, rec.createdAt, rec.createdBy);
+  }
+
+  listScopedTokens(workspaceId: string): Array<{
+    id: string;
+    label: string;
+    scope: string;
+    workspaceId: string;
+    createdAt: number;
+    createdBy: string;
+    revokedAt: number | null;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, label, scope, workspace_id, created_at, created_by, revoked_at
+         FROM scoped_tokens WHERE workspace_id = ? ORDER BY created_at DESC`,
+      )
+      .all(workspaceId) as Array<{
+      id: string;
+      label: string;
+      scope: string;
+      workspace_id: string;
+      created_at: number;
+      created_by: string;
+      revoked_at: number | null;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      scope: r.scope,
+      workspaceId: r.workspace_id,
+      createdAt: r.created_at,
+      createdBy: r.created_by,
+      revokedAt: r.revoked_at,
+    }));
+  }
+
+  findActiveScopedToken(
+    tokenHash: string,
+    workspaceId: string,
+    scope: string,
+  ): { id: string; label: string; scope: string; workspaceId: string } | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, label, scope, workspace_id FROM scoped_tokens
+         WHERE token_hash = ? AND workspace_id = ? AND scope = ? AND revoked_at IS NULL`,
+      )
+      .get(tokenHash, workspaceId, scope) as
+      | { id: string; label: string; scope: string; workspace_id: string }
+      | undefined;
+    return r ? { id: r.id, label: r.label, scope: r.scope, workspaceId: r.workspace_id } : null;
+  }
+
+  revokeScopedToken(id: string, revokedAt: number): boolean {
+    const info = this.db
+      .prepare("UPDATE scoped_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(revokedAt, id);
+    return Number(info.changes) > 0;
+  }
+
+  listSheetRoomsSummary(): Array<{
+    roomId: string;
+    projectId: string;
+    docId: string | null;
+    sheetIds: string[];
+    updatedAt: number;
+  }> {
+    const rows = this.db
+      .prepare("SELECT room_id, snapshot, updated_at FROM rooms ORDER BY updated_at DESC, room_id ASC")
+      .all() as Array<{ room_id: string; snapshot: string; updated_at: number }>;
+    const out: Array<{ roomId: string; projectId: string; docId: string | null; sheetIds: string[]; updatedAt: number }> = [];
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.snapshot) as { sheet?: unknown };
+        if (!parsed || typeof parsed.sheet !== "object" || parsed.sheet === null || Array.isArray(parsed.sheet)) continue;
+        const roomParts = parseRoomId(r.room_id);
+        out.push({
+          roomId: r.room_id,
+          projectId: roomParts?.projectId ?? r.room_id,
+          docId: roomParts?.docId ?? null,
+          sheetIds: Object.keys(parsed.sheet as Record<string, unknown>).sort(),
+          updatedAt: r.updated_at,
+        });
+      } catch {
+        /* ignore malformed snapshot rows */
+      }
+    }
+    return out;
+  }
+
+  putDraftCheckpoint(roomId: string, cp: DraftCheckpoint): void {
+    const parsed = DraftCheckpointSchema.parse(cp);
+    this.db
+      .prepare(
+        `INSERT INTO draft_checkpoints (room_id, branch, seq, created_at, created_by, snapshot)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_id, branch, seq) DO UPDATE SET
+           created_at = excluded.created_at,
+           created_by = excluded.created_by,
+           snapshot = excluded.snapshot`,
+      )
+      .run(roomId, parsed.branch, parsed.seq, parsed.createdAt, parsed.createdBy, JSON.stringify(parsed.snapshot));
+  }
+
+  latestDraftCheckpoint(roomId: string, branch: string): DraftCheckpoint | null {
+    const row = this.db
+      .prepare(
+        `SELECT branch, seq, created_at, created_by, snapshot
+         FROM draft_checkpoints WHERE room_id = ? AND branch = ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(roomId, branch) as
+      | { branch: string; seq: number; created_at: number; created_by: string; snapshot: string }
+      | undefined;
+    if (!row) return null;
+    return DraftCheckpointSchema.parse({
+      branch: row.branch,
+      seq: row.seq,
+      createdAt: row.created_at,
+      createdBy: row.created_by,
+      snapshot: JSON.parse(row.snapshot) as Record<string, unknown>,
+    });
+  }
+
+  countDraftDeltasAfter(roomId: string, branch: string, seq: number): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM draft_log WHERE room_id = ? AND branch = ? AND seq > ?")
+      .get(roomId, branch, seq) as { n: number };
+    return Number(row.n);
+  }
+
+  createDraftSpace(s: DraftSpaceRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO draft_spaces (id, title, host, host_key_hash, mode, open_role, code_hash, code_lookup, password_hash, state, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        s.id,
+        s.title,
+        s.host,
+        s.hostKeyHash,
+        s.mode,
+        s.openRole,
+        s.codeHash,
+        s.codeLookup,
+        s.passwordHash ?? null,
+        s.state,
+        s.createdAt,
+        s.updatedAt,
+        s.deletedAt ?? null,
+      );
+  }
+
+  getDraftSpace(id: string): DraftSpaceRecord | null {
+    const row = this.db.prepare("SELECT * FROM draft_spaces WHERE id = ?").get(id) as DraftSpaceRow | undefined;
+    return row ? draftSpaceFromRow(row) : null;
+  }
+
+  findDraftSpaceByCodeLookup(codeLookup: string): DraftSpaceRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM draft_spaces WHERE code_lookup = ?")
+      .get(codeLookup) as DraftSpaceRow | undefined;
+    return row ? draftSpaceFromRow(row) : null;
+  }
+
+  listDraftSpaces(): DraftSpaceRecord[] {
+    const rows = this.db.prepare("SELECT * FROM draft_spaces ORDER BY created_at DESC").all() as DraftSpaceRow[];
+    return rows.map(draftSpaceFromRow);
+  }
+
+  updateDraftSpace(s: DraftSpaceRecord): void {
+    this.db
+      .prepare(
+        `UPDATE draft_spaces SET title = ?, host = ?, host_key_hash = ?, mode = ?, open_role = ?,
+         code_hash = ?, code_lookup = ?, password_hash = ?, state = ?, updated_at = ?, deleted_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        s.title,
+        s.host,
+        s.hostKeyHash,
+        s.mode,
+        s.openRole,
+        s.codeHash,
+        s.codeLookup,
+        s.passwordHash ?? null,
+        s.state,
+        s.updatedAt,
+        s.deletedAt ?? null,
+        s.id,
+      );
+  }
+
+  listDraftSpaceInvites(spaceId: string): DraftSpaceInviteRecord[] {
+    const rows = this.db
+      .prepare("SELECT space_id, email, role, invited_at FROM draft_space_invites WHERE space_id = ? ORDER BY invited_at ASC")
+      .all(spaceId) as Array<{ space_id: string; email: string; role: DraftSpaceInviteRole; invited_at: number }>;
+    return rows.map((r) => ({ spaceId: r.space_id, email: r.email, role: r.role, invitedAt: r.invited_at }));
+  }
+
+  putDraftSpaceInvite(inv: DraftSpaceInviteRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO draft_space_invites (space_id, email, role, invited_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(space_id, email) DO UPDATE SET role = excluded.role, invited_at = excluded.invited_at`,
+      )
+      .run(inv.spaceId, inv.email, inv.role, inv.invitedAt);
+  }
+
+  removeDraftSpaceInvite(spaceId: string, email: string): boolean {
+    const info = this.db
+      .prepare("DELETE FROM draft_space_invites WHERE space_id = ? AND email = ?")
+      .run(spaceId, email);
+    return Number(info.changes) > 0;
+  }
+
+  createDraftSpaceDrawing(d: DraftSpaceDrawingRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO draft_space_drawings (space_id, drawing_id, name, room_id, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(d.spaceId, d.drawingId, d.name, d.roomId, d.createdBy, d.createdAt);
+  }
+
+  getDraftSpaceDrawing(spaceId: string, drawingId: string): DraftSpaceDrawingRecord | null {
+    const r = this.db
+      .prepare("SELECT * FROM draft_space_drawings WHERE space_id = ? AND drawing_id = ?")
+      .get(spaceId, drawingId) as DraftDrawingRow | undefined;
+    return r ? draftDrawingFromRow(r) : null;
+  }
+
+  listDraftSpaceDrawings(spaceId: string): DraftSpaceDrawingRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM draft_space_drawings WHERE space_id = ? ORDER BY created_at ASC")
+      .all(spaceId) as DraftDrawingRow[];
+    return rows.map(draftDrawingFromRow);
+  }
+
+  putDraftSpaceAsset(a: DraftSpaceAssetRecord, bytes: Uint8Array): void {
+    this.inTransaction(() => {
+      this.db
+        .prepare("INSERT OR IGNORE INTO blobs (key, bytes) VALUES (?, ?)")
+        .run(`draft-asset/${a.sha256}`, bytes);
+      this.db
+        .prepare(
+          `INSERT INTO draft_space_assets (space_id, asset_id, name, content_type, sha256, bytes, uploaded_by, uploaded_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(a.spaceId, a.assetId, a.name, a.contentType, a.sha256, a.bytes, a.uploadedBy, a.uploadedAt);
+    });
+  }
+
+  getDraftSpaceAsset(spaceId: string, assetId: string): DraftSpaceAssetRecord | null {
+    const r = this.db
+      .prepare("SELECT * FROM draft_space_assets WHERE space_id = ? AND asset_id = ?")
+      .get(spaceId, assetId) as DraftAssetRow | undefined;
+    return r ? draftAssetFromRow(r) : null;
+  }
+
+  listDraftSpaceAssets(spaceId: string): DraftSpaceAssetRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM draft_space_assets WHERE space_id = ? ORDER BY uploaded_at ASC")
+      .all(spaceId) as DraftAssetRow[];
+    return rows.map(draftAssetFromRow);
+  }
+
+  deleteDraftSpace(spaceId: string, deletedAt: number): boolean {
+    return this.inTransaction(() => {
+      const existing = this.getDraftSpace(spaceId);
+      if (!existing || existing.state === "deleted") return false;
+      const drawings = this.listDraftSpaceDrawings(spaceId);
+      const assets = this.listDraftSpaceAssets(spaceId);
+      this.db.prepare("DELETE FROM draft_space_invites WHERE space_id = ?").run(spaceId);
+      this.db.prepare("DELETE FROM draft_space_drawings WHERE space_id = ?").run(spaceId);
+      this.db.prepare("DELETE FROM draft_space_assets WHERE space_id = ?").run(spaceId);
+      for (const d of drawings) {
+        for (const tbl of ["rooms", "oplog", "draft_log", "draft_state", "draft_checkpoints", "room_chat"]) {
+          this.db.prepare(`DELETE FROM ${tbl} WHERE room_id = ?`).run(d.roomId);
+        }
+      }
+      this.db.prepare("DELETE FROM room_chat WHERE room_id = ?").run(`project:${spaceId}`);
+      for (const a of assets) {
+        const ref = this.db
+          .prepare("SELECT COUNT(*) AS n FROM draft_space_assets WHERE sha256 = ?")
+          .get(a.sha256) as { n: number };
+        if (Number(ref.n) === 0) {
+          this.db.prepare("DELETE FROM blobs WHERE key = ?").run(`draft-asset/${a.sha256}`);
+        }
+      }
+      this.db
+        .prepare("UPDATE draft_spaces SET state = 'deleted', updated_at = ?, deleted_at = ? WHERE id = ?")
+        .run(deletedAt, deletedAt, spaceId);
+      return true;
+    });
+  }
+
+  // ── Identity sessions & email challenges (Milestone 4) ─────────────────────
+  createAuthChallenge(row: AuthChallengeRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO auth_challenges (id, email, code_hash, magic_hash, created_at, expires_at, attempts_left, consumed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(row.id, row.email, row.codeHash, row.magicHash, row.createdAt, row.expiresAt, row.attemptsLeft, row.consumedAt);
+  }
+
+  getAuthChallenge(id: string): AuthChallengeRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, email, code_hash, magic_hash, created_at, expires_at, attempts_left, consumed_at
+         FROM auth_challenges WHERE id = ?`,
+      )
+      .get(id) as AuthChallengeDbRow | undefined;
+    return r ? authChallengeFromRow(r) : null;
+  }
+
+  findAuthChallengeByMagicHash(magicHash: string): AuthChallengeRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, email, code_hash, magic_hash, created_at, expires_at, attempts_left, consumed_at
+         FROM auth_challenges WHERE magic_hash = ?`,
+      )
+      .get(magicHash) as AuthChallengeDbRow | undefined;
+    return r ? authChallengeFromRow(r) : null;
+  }
+
+  updateAuthChallengeAttempts(id: string, attemptsLeft: number): void {
+    this.db.prepare("UPDATE auth_challenges SET attempts_left = ? WHERE id = ? AND consumed_at IS NULL").run(attemptsLeft, id);
+  }
+
+  consumeAuthChallenge(id: string, now: number): boolean {
+    const res = this.db
+      .prepare("UPDATE auth_challenges SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND expires_at > ?")
+      .run(now, id, now);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  recentAuthChallengeTimes(email: string, sinceMs: number): number[] {
+    const rows = this.db
+      .prepare("SELECT created_at FROM auth_challenges WHERE email = ? AND created_at > ? ORDER BY created_at ASC")
+      .all(email, sinceMs) as Array<{ created_at: number }>;
+    return rows.map((r) => r.created_at);
+  }
+
+  pruneAuthChallenges(now: number): number {
+    const res = this.db.prepare("DELETE FROM auth_challenges WHERE expires_at <= ? OR consumed_at IS NOT NULL").run(now);
+    return Number(res.changes ?? 0);
+  }
+
+  createAuthSession(row: AuthSessionRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO auth_sessions (id, identity, name, provider, token_hash, created_at, expires_at, last_seen, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(row.id, row.identity, row.name, row.provider, row.tokenHash, row.createdAt, row.expiresAt, row.lastSeen, row.revokedAt);
+  }
+
+  findActiveAuthSessionByTokenHash(tokenHash: string, now: number): AuthSessionRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, identity, name, provider, token_hash, created_at, expires_at, last_seen, revoked_at
+         FROM auth_sessions WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`,
+      )
+      .get(tokenHash, now) as AuthSessionDbRow | undefined;
+    return r ? authSessionFromRow(r) : null;
+  }
+
+  touchAuthSession(id: string, now: number): void {
+    this.db.prepare("UPDATE auth_sessions SET last_seen = ? WHERE id = ?").run(now, id);
+  }
+
+  listAuthSessions(limit = 200): AuthSessionRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, identity, name, provider, token_hash, created_at, expires_at, last_seen, revoked_at
+         FROM auth_sessions ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(Math.max(1, Math.min(limit, 500))) as AuthSessionDbRow[];
+    return rows.map(authSessionFromRow);
+  }
+
+  revokeAuthSession(id: string, now: number): boolean {
+    const res = this.db.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now, id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  revokeAuthSessionsForIdentity(identity: string, now: number): number {
+    const res = this.db.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE identity = ? AND revoked_at IS NULL").run(now, identity);
+    return Number(res.changes ?? 0);
+  }
+
   async close(): Promise<void> {
     this.db.close();
   }
+}
+
+type AuthChallengeDbRow = {
+  id: string;
+  email: string;
+  code_hash: string;
+  magic_hash: string;
+  created_at: number;
+  expires_at: number;
+  attempts_left: number;
+  consumed_at: number | null;
+};
+
+type AuthSessionDbRow = {
+  id: string;
+  identity: string;
+  name: string;
+  provider: string;
+  token_hash: string;
+  created_at: number;
+  expires_at: number;
+  last_seen: number;
+  revoked_at: number | null;
+};
+
+function authChallengeFromRow(r: AuthChallengeDbRow): AuthChallengeRow {
+  return {
+    id: r.id,
+    email: r.email,
+    codeHash: r.code_hash,
+    magicHash: r.magic_hash,
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    attemptsLeft: r.attempts_left,
+    consumedAt: r.consumed_at,
+  };
+}
+
+function authSessionFromRow(r: AuthSessionDbRow): AuthSessionRow {
+  return {
+    id: r.id,
+    identity: r.identity,
+    name: r.name,
+    provider: r.provider === "oidc" ? "oidc" : "email",
+    tokenHash: r.token_hash,
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    lastSeen: r.last_seen,
+    revokedAt: r.revoked_at,
+  };
 }
 
 /** ⚠ A row that will not parse is NO link, which refuses. Never a partial one. */
@@ -1707,5 +2333,83 @@ function chatFromRow(r: ChatRow): ChatMessage {
     ...(r.reply_to !== null ? { replyTo: r.reply_to } : {}),
     ...(r.doc_id !== null ? { docId: r.doc_id } : {}),
     ...(r.page !== null ? { page: r.page } : {}),
+  };
+}
+
+type DraftSpaceRow = {
+  id: string;
+  title: string;
+  host: string;
+  host_key_hash: string;
+  mode: string;
+  open_role: string;
+  code_hash: string;
+  code_lookup: string;
+  password_hash: string | null;
+  state: string;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+};
+
+type DraftDrawingRow = {
+  space_id: string;
+  drawing_id: string;
+  name: string;
+  room_id: string;
+  created_by: string;
+  created_at: number;
+};
+
+type DraftAssetRow = {
+  space_id: string;
+  asset_id: string;
+  name: string;
+  content_type: string;
+  sha256: string;
+  bytes: number;
+  uploaded_by: string;
+  uploaded_at: number;
+};
+
+function draftSpaceFromRow(r: DraftSpaceRow): DraftSpaceRecord {
+  return {
+    id: r.id,
+    title: r.title,
+    host: r.host,
+    hostKeyHash: r.host_key_hash,
+    mode: r.mode as DraftSpaceRecord["mode"],
+    openRole: r.open_role as DraftSpaceRecord["openRole"],
+    codeHash: r.code_hash,
+    codeLookup: r.code_lookup,
+    ...(r.password_hash === null ? {} : { passwordHash: r.password_hash }),
+    state: r.state as DraftSpaceRecord["state"],
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    ...(r.deleted_at === null ? {} : { deletedAt: r.deleted_at }),
+  };
+}
+
+function draftDrawingFromRow(r: DraftDrawingRow): DraftSpaceDrawingRecord {
+  return {
+    spaceId: r.space_id,
+    drawingId: r.drawing_id,
+    name: r.name,
+    roomId: r.room_id,
+    createdBy: r.created_by,
+    createdAt: r.created_at,
+  };
+}
+
+function draftAssetFromRow(r: DraftAssetRow): DraftSpaceAssetRecord {
+  return {
+    spaceId: r.space_id,
+    assetId: r.asset_id,
+    name: r.name,
+    contentType: r.content_type,
+    sha256: r.sha256,
+    bytes: r.bytes,
+    uploadedBy: r.uploaded_by,
+    uploadedAt: r.uploaded_at,
   };
 }
