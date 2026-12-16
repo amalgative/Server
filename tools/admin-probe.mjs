@@ -214,6 +214,7 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     check((await page.locator("#statStorage").innerText()).includes("KB") || (await page.locator("#statStorage").innerText()).includes("B"), "the status bar shows SQLite/storage footprint");
     check((await page.locator("#statUrl [data-act=copy-text]").count()) === 1, "the status bar has a Copy button for the server URL");
     check((await page.locator("#statVersion").innerText()).trim().length > 0 && (await page.locator("#overviewKpis .kpi").count()) >= 4, "Overview renders version and KPI cards");
+    check((await page.locator("#readinessList > div").count()) >= 4, "Overview renders Server Readiness checklist");
     const assertNoOverflow = async (tabName) => {
       const ov = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       check(ov <= 0, `${tabName}: no horizontal scroll at 1000 px (overflow ${ov}px)`);
@@ -469,6 +470,12 @@ async function run({ mutation = null, shot = null, headed = false, log = console
     const auditText = await page.locator("#auditBody").innerText();
     check(/owner_token\.created/.test(auditText), "Audit Log shows filtered owner_token.created event");
     await page.fill("#auditFilter", "");
+    const diagBtn = page.locator("#diagBtn");
+    check(await diagBtn.isVisible(), "Diagnostics download button is visible");
+    const diagRes = await call("GET", "/admin/diagnostics");
+    check(diagRes.status === 200 && diagRes.body.integrity?.ok === true, "GET /admin/diagnostics returns healthy SQLite integrity");
+    const diagStr = JSON.stringify(diagRes.body);
+    check(!diagStr.includes(ADMIN) && !diagStr.includes(SHARED_HOST_CODE), "GET /admin/diagnostics redacts secrets");
     await assertNoOverflow("Email & Diagnostics");
 
     /* ── layout ────────────────────────────────────────────────────────────── */

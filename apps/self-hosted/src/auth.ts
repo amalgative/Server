@@ -89,6 +89,8 @@ export interface AuthService {
   callbackOidc(req: { code?: string | null; state?: string | null; error?: string | null; acceptHtml: boolean }): Promise<AuthHttpResult>;
   getSession(authorization: string | undefined): AuthHttpResult;
   logout(authorization: string | undefined): AuthHttpResult;
+  listOwnSessions(authorization: string | undefined): AuthHttpResult;
+  logoutOtherSessions(authorization: string | undefined): AuthHttpResult;
   adminListSessions(): { config: AuthPublicConfig; sessions: PublicAuthSession[] };
   adminRevokeSession(body: unknown): AuthHttpResult;
 }
@@ -731,6 +733,28 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
     return { status: 200, body: { ok: true, revoked: verified.session.id } };
   }
 
+  function listOwnSessions(authorization: string | undefined): AuthHttpResult {
+    const token = bearerToken(authorization);
+    if (!token) return { status: 401, body: { error: "missing bearer token" } };
+    const verified = verifySession(token);
+    if (verified.kind !== "valid") return { status: 401, body: { error: "invalid or expired session token" } };
+    const now = nowFn();
+    const sessions = store.listAuthSessionsForIdentity(verified.session.identity, now).map((r) => ({
+      ...publicSession(r),
+      current: r.id === verified.session.id,
+    }));
+    return { status: 200, body: { ok: true, sessions }, headers: NO_STORE_HEADERS };
+  }
+
+  function logoutOtherSessions(authorization: string | undefined): AuthHttpResult {
+    const token = bearerToken(authorization);
+    if (!token) return { status: 401, body: { error: "missing bearer token" } };
+    const verified = verifySession(token);
+    if (verified.kind !== "valid") return { status: 401, body: { error: "invalid or expired session token" } };
+    const revoked = store.revokeOtherAuthSessions(verified.session.identity, verified.session.id, nowFn());
+    return { status: 200, body: { ok: true, revoked }, headers: NO_STORE_HEADERS };
+  }
+
   function adminListSessions(): { config: AuthPublicConfig; sessions: PublicAuthSession[] } {
     return {
       config: publicConfig(),
@@ -764,6 +788,8 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
     callbackOidc,
     getSession,
     logout,
+    listOwnSessions,
+    logoutOtherSessions,
     adminListSessions,
     adminRevokeSession,
   };

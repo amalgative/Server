@@ -2,6 +2,16 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.3
+
+### Added
+- **Graceful shutdown & SQLite maintenance:** Clean `1001` (`server_shutdown`) WebSocket drain, `SIGTERM`/`SIGINT` handling for source as well as packaged runs, `PRAGMA wal_checkpoint(TRUNCATE)` on close, and periodic SQLite maintenance (`AMED_AUDIT_RETENTION_DAYS`, default `90`) pruning expired challenges, aged sessions, and old audit rows.
+- **Server Readiness & Diagnostics Bundle:** Overview tab in `/admin` now shows a live **Server Readiness** checklist (`TLS`, `Admin token`, `Identity`, `Email`, `SQLite backups`, `Storage footprint`), and `GET /admin/diagnostics` downloads a redacted diagnostics JSON bundle with `PRAGMA quick_check`.
+- **`/login` self-service sessions & desktop handoff:** Authenticated users on `GET /login` can inspect their active sessions, call `POST /auth/logout-others` ("Sign out other devices"), and use a validated `app_redirect` handoff back to desktop Amalgative apps.
+- **`tools/setup.mjs` (`npm run setup`):** Interactive and `--non-interactive` setup wizard generating `0600` `.env` files with random `AMED_ADMIN_TOKEN` / `AMED_HOST_CODE`.
+- **OpenAPI 3.1 contract (`docs/openapi.yaml`):** Machine-readable API specification covering HTTP & admin endpoints, tested against `package.json` version.
+- **Modular HTTP route handlers & CI Docker smoke test:** Extracted `apps/self-hosted/src/routes/` (`admin.ts`, `auth.ts`, `draftSpace.ts`, `httpUtils.ts`, `mcp.ts`, `planroom.ts`) and added live Docker HTTP + WebSocket smoke tests to `gate.yml` and `release.yml`.
+
 ## 0.2.2
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "amalgative-servers",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Collaboration + hosting servers for the Amalgative Editor (self-hosted + Amalgative Cloud).",
@@ -18,7 +18,8 @@
     "control-plane": "node apps/cloud-control-plane/src/server.ts",
     "session-server": "node apps/cloud-session-server/src/server.ts",
     "license": "node packages/licensing/src/cli.ts",
-    "doctor": "node tools/doctor.mjs"
+    "doctor": "node tools/doctor.mjs",
+    "setup": "node tools/setup.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.1",

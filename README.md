@@ -61,7 +61,7 @@ On first start, `/data/server.env` is created inside the `amed-data` volume with
 
 ## HTTPS Reverse Proxy & Service Wrappers
 
-For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see the turnkey templates in `infra/proxy/` (`Caddyfile` with automatic Let's Encrypt, `nginx.conf`, and Tailscale Serve instructions). For Linux `systemd`, macOS `launchd`, and Windows background services, see `infra/service/`. For a complete production runbook and backup/restore instructions (`npm run doctor`), see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **HTTPS & production runbook (`AMED_AUDIT_RETENTION_DAYS`):** For public deployments, `wss://`, and Redline Web's opt-in `/pki` CORS relay, see `infra/proxy/` (`Caddyfile`, `nginx.conf`, Tailscale Serve). For Linux `systemd`, macOS `launchd`, and Windows services, see `infra/service/`. For interactive env generation run `npm run setup`; for health/backup/restore run `npm run doctor`; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/openapi.yaml](docs/openapi.yaml) for the full runbook and OpenAPI 3.1 contract.
 
 ## Optional Identity (Email OTP & OIDC SSO)
 
@@ -87,12 +87,14 @@ docs/
   HUDDLE.md
   IDENTITY.md
   PLANROOM.md
+  openapi.yaml
 tools/
   admin-probe.mjs       Playwright browser + mutation verifier for /admin
   bench.mjs             multi-client WebSocket load generator
   doctor.mjs            SQLite integrity check, hot backup & verified restore CLI
   package-server.mjs    cross-platform release zip bundler (Node 24 LTS)
   publicSnapshot.mjs    clean open-source snapshot exporter & hygiene scanner
+  setup.mjs             interactive / scripted .env configuration generator
 ```
 
 ## Testing

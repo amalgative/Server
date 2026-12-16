@@ -58,13 +58,21 @@ export const LOGIN_HTML = `<!doctype html>
     <div id="sessionBox" class="hidden">
       <hr class="divider" />
       <p><b>Signed in as</b> <code id="sessionIdentity"></code> <span class="muted" id="sessionProvider"></span></p>
+      <div id="appRedirectRow" class="row hidden">
+        <a id="openAppBtn" class="btn" href="#">Open in Amalgative App</a>
+      </div>
       <p class="muted">Copy your vouched session token below and paste it as your server credential or join token in Amalgative Redline, Draft, or Sequence:</p>
       <textarea id="tokenBox" class="tok" readonly></textarea>
       <div class="row">
         <button id="copyTokenBtn" type="button">Copy token</button>
+        <button id="logoutOthersBtn" type="button" class="ghost">Sign out other devices</button>
         <button id="logoutBtn" type="button" class="danger">Sign out</button>
       </div>
       <p class="msg" id="sessionMsg" role="status"></p>
+      <div id="sessionsWrap" class="hidden" style="margin-top:14px">
+        <p class="muted" style="margin-bottom:6px">Active sessions for your account:</p>
+        <div id="sessionsList" class="muted" style="font-size:12px"></div>
+      </div>
     </div>
 
     <div id="loginControls" class="hidden">
@@ -111,13 +119,55 @@ export const LOGIN_HTML = `<!doctype html>
     el.className = "msg" + (cls ? " " + cls : "");
   }
 
+  function safeAppRedirect(raw) {
+    if (!raw) return "";
+    if (/^amalgative-(redline|draft|sequence):\/\//i.test(raw)) return raw;
+    try {
+      const u = new URL(raw);
+      if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) return u.toString();
+    } catch { /* ignore */ }
+    return "";
+  }
+
+  async function loadOwnSessions(token) {
+    try {
+      const res = await fetch("/auth/sessions", { headers: { authorization: "Bearer " + token } });
+      if (!res.ok) return;
+      const data = await res.json();
+      const rows = Array.isArray(data && data.sessions) ? data.sessions : [];
+      const listEl = $("sessionsList");
+      listEl.textContent = "";
+      if (rows.length === 0) {
+        $("sessionsWrap").classList.add("hidden");
+        return;
+      }
+      for (const s of rows) {
+        const line = document.createElement("div");
+        line.style.padding = "3px 0";
+        const lastSeen = s.lastSeen ? new Date(s.lastSeen).toLocaleString() : "";
+        line.textContent = (s.current ? "This session" : "Session") + " · " + (s.provider || "auth") + (lastSeen ? " · last seen " + lastSeen : "");
+        listEl.appendChild(line);
+      }
+      $("sessionsWrap").classList.remove("hidden");
+    } catch { /* ignore */ }
+  }
+
   function showSession(token, session) {
     activeToken = token;
     $("tokenBox").value = token;
     $("sessionIdentity").textContent = session.identity || "";
     $("sessionProvider").textContent = session.provider ? "(" + session.provider + ")" : "";
+    const appTarget = safeAppRedirect(new URLSearchParams(location.search).get("app_redirect") || "");
+    if (appTarget) {
+      const sep = appTarget.includes("#") ? "&" : "#";
+      $("openAppBtn").href = appTarget + sep + "token=" + encodeURIComponent(token);
+      $("appRedirectRow").classList.remove("hidden");
+    } else {
+      $("appRedirectRow").classList.add("hidden");
+    }
     $("sessionBox").classList.remove("hidden");
     $("loginControls").classList.add("hidden");
+    void loadOwnSessions(token);
   }
 
   async function init() {
@@ -232,11 +282,27 @@ export const LOGIN_HTML = `<!doctype html>
     }
   });
 
+  $("logoutOthersBtn").addEventListener("click", async () => {
+    if (!activeToken) return;
+    $("logoutOthersBtn").disabled = true;
+    try {
+      const r = await fetch("/auth/logout-others", { method: "POST", headers: { authorization: "Bearer " + activeToken } });
+      const b = await r.json().catch(() => ({}));
+      if (!r.ok) return say("sessionMsg", (b && b.error) || "Could not sign out other sessions.", "err");
+      say("sessionMsg", "Signed out " + (b.revoked || 0) + " other session(s).", "ok");
+      void loadOwnSessions(activeToken);
+    } finally {
+      $("logoutOthersBtn").disabled = false;
+    }
+  });
+
   $("logoutBtn").addEventListener("click", async () => {
     if (!activeToken) return;
     await fetch("/auth/logout", { method: "POST", headers: { authorization: "Bearer " + activeToken } }).catch(() => {});
     activeToken = "";
     $("tokenBox").value = "";
+    $("appRedirectRow").classList.add("hidden");
+    $("sessionsWrap").classList.add("hidden");
     $("sessionBox").classList.add("hidden");
     $("loginControls").classList.remove("hidden");
     say("sessionMsg", "");

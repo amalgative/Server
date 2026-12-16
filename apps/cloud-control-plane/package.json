@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/cloud-control-plane",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Amalgative Cloud control plane — routing, tenants/seats, tickets, billing webhooks.",
@@ -8,7 +8,7 @@
     "start": "node src/server.ts"
   },
   "dependencies": {
-    "@amalgative/licensing": "0.2.2"
+    "@amalgative/licensing": "0.2.3"
   },
   "license": "Apache-2.0"
 }

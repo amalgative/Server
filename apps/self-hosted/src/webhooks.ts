@@ -68,6 +68,7 @@ export interface WebhookService {
   deleteWebhook(body: unknown): { status: number; body: unknown };
   sendTest(body: unknown): Promise<{ status: number; body: unknown }>;
   listAudit(opts?: { limit?: number; action?: string; beforeId?: number }): ReturnType<SqliteStore["listAudit"]>;
+  shutdown(): void;
 }
 
 export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
@@ -75,6 +76,9 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
   const nowFn = deps.now ?? (() => Date.now());
   const fetchFn = deps.fetchFn ?? fetch;
   const lookupFn = deps.lookupFn ?? ((host: string) => dnsLookup(host, { all: true }));
+  let closed = false;
+  const activeControllers = new Set<AbortController>();
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
   async function validateTargetUrl(rawUrl: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
     let u: URL;
@@ -124,6 +128,12 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
     let lastError: string | null = null;
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (closed) return { ok: false, status: lastStatus, error: "server shutting down" };
+      const ctrl = new AbortController();
+      activeControllers.add(ctrl);
+      const timer = setTimeout(() => ctrl.abort(), 10_000);
+      timer.unref?.();
+      pendingTimers.add(timer);
       try {
         const res = await fetchFn(check.url, {
           method: "POST",
@@ -134,23 +144,28 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
             "x-amalgative-signature-256": `sha256=${sig}`,
           },
           body: rawBody,
-          signal: AbortSignal.timeout(10_000),
+          signal: ctrl.signal,
         });
         lastStatus = res.status;
         if (res.ok) {
-          store.recordWebhookDelivery(hook.id, { at: nowFn(), status: res.status, error: null });
+          if (!closed) store.recordWebhookDelivery(hook.id, { at: nowFn(), status: res.status, error: null });
           return { ok: true, status: res.status, error: null };
         }
         lastError = `HTTP ${res.status}`;
       } catch (e) {
         lastError = e instanceof Error ? e.message : "delivery failed";
+      } finally {
+        clearTimeout(timer);
+        pendingTimers.delete(timer);
+        activeControllers.delete(ctrl);
       }
     }
-    store.recordWebhookDelivery(hook.id, { at: nowFn(), status: lastStatus, error: lastError });
+    if (!closed) store.recordWebhookDelivery(hook.id, { at: nowFn(), status: lastStatus, error: lastError });
     return { ok: false, status: lastStatus, error: lastError };
   }
 
   function emit(ev: { actor: string; action: string; target: string; detail?: string }): void {
+    if (closed) return;
     const at = nowFn();
     const detail = ev.detail ?? "";
     const auditId = store.appendAudit({ at, actor: ev.actor, action: ev.action, target: ev.target, detail });
@@ -234,6 +249,14 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
     return store.listAudit(opts);
   }
 
+  function shutdown(): void {
+    closed = true;
+    for (const t of pendingTimers) clearTimeout(t);
+    pendingTimers.clear();
+    for (const c of activeControllers) c.abort();
+    activeControllers.clear();
+  }
+
   return {
     emit,
     createWebhook,
@@ -241,5 +264,6 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
     deleteWebhook,
     sendTest,
     listAudit,
+    shutdown,
   };
 }

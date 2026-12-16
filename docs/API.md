@@ -1,6 +1,6 @@
 # Amalgative Server HTTP & WebSocket API Reference
 
-Quick reference for the self-hosted HTTP & WebSocket API exposed by `apps/self-hosted`.
+Quick reference for the self-hosted HTTP & WebSocket API exposed by `apps/self-hosted` (see also the machine-readable OpenAPI 3.1 spec at [docs/openapi.yaml](openapi.yaml)).
 
 ---
 
@@ -28,7 +28,9 @@ See [IDENTITY.md](IDENTITY.md) for environment variables (`AMED_AUTH_MODE`, `AME
 | `GET /auth/oidc/start` | None | Start OIDC Authorization Code + PKCE (`S256`) login (`?redirect=`, `?format=json`). |
 | `GET /auth/oidc/callback` | None | Exchange code, verify JWKS `id_token`, mint `ams_...` session. |
 | `GET /auth/session` | `Bearer ams_...` | Return current session metadata. |
+| `GET /auth/sessions` | `Bearer ams_...` | List active sessions for the signed-in identity (`current` flag included). |
 | `POST /auth/logout` | `Bearer ams_...` | Revoke current session immediately. |
+| `POST /auth/logout-others` | `Bearer ams_...` | Revoke all other sessions for the signed-in identity. |
 
 ## Sequence Workspace & Published Links
 
@@ -58,7 +60,8 @@ See [IDENTITY.md](IDENTITY.md) for environment variables (`AMED_AUTH_MODE`, `AME
 | Method & Path | Auth | Purpose |
 |---|---|---|
 | `GET /metrics` | Admin token (or public if `AMED_METRICS_PUBLIC=1`) | Prometheus metrics (`AMED_METRICS=1` opt-in). |
-| `GET /admin/state` | Admin | Server version, uptime, SQLite/total disk usage, `storageWarning`, URLs, rooms, members. |
+| `GET /admin/state` | Admin | Server version, uptime, readiness checklist, SQLite/total disk usage, `storageWarning`, URLs, rooms, members. |
+| `GET /admin/diagnostics` | Admin | Download redacted diagnostics JSON bundle (`PRAGMA quick_check`, counts, readiness, non-secret config, recent audit). |
 | `POST /admin/rooms` · `/admin/kick` · `/admin/members` · `/admin/members/remove` | Admin | Manage room join codes, live connections, and allowlist/role members. |
 | `GET/POST /admin/huddle-hosts*` | Admin | Issue or remove personal Huddle/Plan Room/Draft Space host codes. |
 | `GET /admin/huddles` · `POST /admin/huddles/:id/{rekey,delete}` | Admin | Inspect, re-key, or purge Huddles. |

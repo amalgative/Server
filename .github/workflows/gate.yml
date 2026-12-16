@@ -51,3 +51,64 @@ jobs:
       # nothing else in this job would catch a type error.
       - run: npm run typecheck
       - run: npm test
+
+  docker-smoke:
+    name: docker container smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build container image
+        run: docker build -f apps/self-hosted/Dockerfile -t amalgative-server:smoke .
+      - name: Boot container and verify HTTP + WebSocket
+        run: |
+          docker run -d --name amed-smoke -p 18788:8788 \
+            -e AMED_ADMIN_TOKEN=smoke-admin-token-0123456789 \
+            -e AMED_JOIN_CODE=smoke-join \
+            amalgative-server:smoke
+          node -e '
+            const base = "http://127.0.0.1:18788";
+            const headers = { authorization: "Bearer smoke-admin-token-0123456789" };
+            (async () => {
+              for (let i = 0; i < 40; i++) {
+                try {
+                  const r = await fetch(base + "/health");
+                  if (r.ok) break;
+                } catch {}
+                await new Promise((r) => setTimeout(r, 250));
+              }
+              const health = await fetch(base + "/health");
+              if (!health.ok) throw new Error("health failed: " + health.status);
+              const login = await fetch(base + "/login");
+              if (!login.ok || !login.headers.get("content-security-policy")) {
+                throw new Error("login check failed");
+              }
+              const admin = await fetch(base + "/admin");
+              if (!admin.ok) throw new Error("admin page failed");
+              const state = await fetch(base + "/admin/state", { headers });
+              if (!state.ok) throw new Error("admin state failed: " + state.status);
+              const diagRes = await fetch(base + "/admin/diagnostics", { headers });
+              const diag = await diagRes.json();
+              if (!diagRes.ok || !diag.integrity?.ok) throw new Error("diagnostics failed");
+              await new Promise((resolve, reject) => {
+                const ws = new WebSocket("ws://127.0.0.1:18788");
+                const t = setTimeout(() => reject(new Error("ws timeout")), 5000);
+                ws.onopen = () => ws.send(JSON.stringify({
+                  t: "hello", protocol: 1, schemaVersion: "1.0.0",
+                  room: "doc:smoke/d1", clientId: "smoke-c1", token: "smoke-join",
+                  presence: { name: "Smoke", color: "#4c9aff" },
+                }));
+                ws.onmessage = (ev) => {
+                  const msg = JSON.parse(String(ev.data));
+                  if (msg.t === "welcome") { clearTimeout(t); ws.close(); resolve(); }
+                };
+                ws.onerror = (e) => { clearTimeout(t); reject(e); };
+              });
+              console.log("docker smoke ok");
+            })().catch((e) => { console.error(e); process.exit(1); });
+          '
+      - name: Tear down smoke container
+        if: always()
+        run: docker rm -f amed-smoke || true

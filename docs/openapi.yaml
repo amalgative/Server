@@ -1,0 +1,343 @@
+openapi: 3.1.0
+info:
+  title: Amalgative Server Self-Hosted API
+  version: "0.2.3"
+  description: >
+    Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
+    Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
+    the same host/port and begin with a `{ "t": "hello" }` handshake frame.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: http://localhost:8788
+    description: Local self-hosted server
+components:
+  securitySchemes:
+    AdminBearer:
+      type: http
+      scheme: bearer
+      description: AMED_ADMIN_TOKEN bearer credential
+    OwnerTokenBearer:
+      type: http
+      scheme: bearer
+      description: Scoped amw_... workspace-owner token
+    SessionBearer:
+      type: http
+      scheme: bearer
+      description: Vouched ams_... user session token from Email OTP or OIDC
+    RoomTicketBearer:
+      type: http
+      scheme: bearer
+      description: Scoped Huddle, Plan Room, or Draft Space ticket
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      responses:
+        "200":
+          description: Server is up
+  /info:
+    get:
+      summary: Public server metadata, protocol versions, and auth capabilities
+      responses:
+        "200":
+          description: Server capabilities JSON
+  /metrics:
+    get:
+      summary: Prometheus metrics scrape endpoint (when AMED_METRICS=1)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Prometheus text exposition format
+        "401":
+          description: Unauthorized when AMED_METRICS_PUBLIC is unset
+        "404":
+          description: Disabled
+  /login:
+    get:
+      summary: Built-in Email OTP & OIDC sign-in HTML UI with session management and desktop handoff
+      responses:
+        "200":
+          description: Sign-in page HTML
+  /auth/config:
+    get:
+      summary: Public auth configuration
+      responses:
+        "200":
+          description: Auth mode, emailEnabled, oidcEnabled, allowedDomains
+  /auth/email/start:
+    post:
+      summary: Start an Email 6-digit OTP & magic-link login challenge
+      responses:
+        "200":
+          description: Challenge started
+  /auth/email/verify:
+    post:
+      summary: Verify a 6-digit email OTP code and mint an ams_ session token
+      responses:
+        "200":
+          description: Signed-in session token
+  /auth/email/magic:
+    get:
+      summary: Consume a magic sign-in token
+      responses:
+        "200":
+          description: Session token JSON or confirmation HTML
+  /auth/oidc/start:
+    get:
+      summary: Begin PKCE OIDC sign-in redirect
+      responses:
+        "302":
+          description: Redirect to identity provider
+  /auth/oidc/callback:
+    get:
+      summary: Complete OIDC PKCE callback and mint an ams_ session token
+      responses:
+        "200":
+          description: Sign-in HTML or session JSON
+        "302":
+          description: Redirect to allowlisted origin with token fragment
+  /auth/session:
+    get:
+      summary: Inspect current Bearer ams_ session
+      security:
+        - SessionBearer: []
+      responses:
+        "200":
+          description: Active session info
+  /auth/sessions:
+    get:
+      summary: List active sessions belonging to the authenticated identity
+      security:
+        - SessionBearer: []
+      responses:
+        "200":
+          description: Identity sessions list
+  /auth/logout:
+    post:
+      summary: Revoke current Bearer ams_ session
+      security:
+        - SessionBearer: []
+      responses:
+        "200":
+          description: Revoked
+  /auth/logout-others:
+    post:
+      summary: Revoke all other sessions for the authenticated identity
+      security:
+        - SessionBearer: []
+      responses:
+        "200":
+          description: Revoked session count
+  /huddles:
+    post:
+      summary: Create a Huddle (host code or AdminBearer)
+      responses:
+        "201":
+          description: Created Huddle credentials
+  /huddles/join:
+    post:
+      summary: Join a Huddle with join code
+      responses:
+        "200":
+          description: Huddle room ticket
+  /huddles/{huddleId}/chat:
+    get:
+      summary: Read Huddle chat history
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "200":
+          description: Paginated chat history
+    post:
+      summary: Post a chat message to a Huddle
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "201":
+          description: Posted message
+  /huddles/{huddleId}/documents/{docId}/pdf:
+    get:
+      summary: Download Huddle PDF document
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "200":
+          description: PDF bytes with ETag
+  /planrooms:
+    post:
+      summary: Create a Plan Room
+      responses:
+        "201":
+          description: Created Plan Room credentials
+  /planrooms/join:
+    post:
+      summary: Join a Plan Room with join code
+      responses:
+        "200":
+          description: Plan Room ticket
+  /draft-spaces:
+    post:
+      summary: Create a Draft Space project
+      responses:
+        "201":
+          description: Created Draft Space credentials
+  /draft-spaces/join:
+    post:
+      summary: Join a Draft Space
+      responses:
+        "200":
+          description: Draft Space ticket
+  /workspace/sheets:
+    get:
+      summary: List Sequence sheet summaries in this workspace
+      security:
+        - AdminBearer: []
+        - OwnerTokenBearer: []
+      responses:
+        "200":
+          description: Workspace sheet summaries
+  /p/{token}:
+    get:
+      summary: Fetch a published snapshot link (/p/)
+      responses:
+        "200":
+          description: Published artifact or password prompt
+  /s/{token}:
+    get:
+      summary: Fetch a Plan Room file share link (/s/)
+      responses:
+        "200":
+          description: Shared PDF or password prompt
+  /d/{token}:
+    get:
+      summary: Fetch a finished Huddle artifact download link (/d/)
+      responses:
+        "200":
+          description: Finished review package download
+  /mcp:
+    post:
+      summary: Vouched Remote MCP JSON-RPC endpoint for AI agents
+      security:
+        - AdminBearer: []
+        - SessionBearer: []
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response
+  /pki/{kind}:
+    post:
+      summary: Optional SSRF-guarded Web PKI CORS relay (tsa, ocsp, crl, aia)
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema:
+            type: string
+            enum: [tsa, ocsp, crl, aia]
+      responses:
+        "200":
+          description: Relayed PKI binary response
+  /admin:
+    get:
+      summary: Built-in Admin Console web UI
+      responses:
+        "200":
+          description: Admin UI HTML
+  /admin/state:
+    get:
+      summary: Server overview, storage metrics, readiness checks, live rooms, and members
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Admin state JSON
+  /admin/diagnostics:
+    get:
+      summary: Download redacted server diagnostics & SQLite quick_check JSON bundle
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Redacted diagnostics JSON attachment
+  /admin/backup:
+    post:
+      summary: Stream a consistent SQLite hot backup snapshot
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: SQLite binary download
+  /admin/audit:
+    get:
+      summary: Query the durable admin/security audit log
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Audit log entries
+  /admin/webhooks:
+    get:
+      summary: List configured HMAC-SHA256 webhooks
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Webhooks list
+    post:
+      summary: Register a new SSRF-guarded HMAC-SHA256 webhook
+      security:
+        - AdminBearer: []
+      responses:
+        "201":
+          description: Created webhook and one-time signing secret
+  /admin/owner-tokens:
+    get:
+      summary: List Sequence workspace-owner tokens
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Owner tokens list
+    post:
+      summary: Mint a scoped Sequence workspace-owner token
+      security:
+        - AdminBearer: []
+      responses:
+        "201":
+          description: Minted token (shown once)
+  /admin/permissions:
+    get:
+      summary: Read workspace Sequence permission rules
+      security:
+        - AdminBearer: []
+        - OwnerTokenBearer: []
+      responses:
+        "200":
+          description: WorkspacePermissions model or null
+    put:
+      summary: Replace workspace Sequence permission rules
+      security:
+        - AdminBearer: []
+        - OwnerTokenBearer: []
+      responses:
+        "200":
+          description: Updated rule counts
+  /admin/links:
+    get:
+      summary: List published /p/ links
+      security:
+        - AdminBearer: []
+        - OwnerTokenBearer: []
+      responses:
+        "200":
+          description: Link metadata rows
+    post:
+      summary: Mint a new published /p/ artifact link
+      security:
+        - AdminBearer: []
+        - OwnerTokenBearer: []
+      responses:
+        "201":
+          description: Minted link URL

@@ -2201,6 +2201,31 @@ export class SqliteStore
     return Number(res.changes ?? 0);
   }
 
+  listAuthSessionsForIdentity(identity: string, now: number): AuthSessionRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, identity, name, provider, token_hash, created_at, expires_at, last_seen, revoked_at
+         FROM auth_sessions WHERE identity = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 100`,
+      )
+      .all(identity, now) as AuthSessionDbRow[];
+    return rows.map(authSessionFromRow);
+  }
+
+  revokeOtherAuthSessions(identity: string, keepId: string, now: number): number {
+    const res = this.db
+      .prepare("UPDATE auth_sessions SET revoked_at = ? WHERE identity = ? AND id != ? AND revoked_at IS NULL")
+      .run(now, identity, keepId);
+    return Number(res.changes ?? 0);
+  }
+
+  pruneExpiredAuthSessions(now: number, graceMs = 30 * 86_400_000): number {
+    const cutoff = now - Math.max(0, graceMs);
+    const res = this.db
+      .prepare("DELETE FROM auth_sessions WHERE (revoked_at IS NOT NULL AND revoked_at <= ?) OR expires_at <= ?")
+      .run(cutoff, cutoff);
+    return Number(res.changes ?? 0);
+  }
+
   // ── Durable Audit Log & Outbound Webhooks ─────────────────────────────────
   appendAudit(entry: { at: number; actor: string; action: string; target: string; detail?: string }): number {
     const res = this.db
@@ -2290,7 +2315,46 @@ export class SqliteStore
       .run(res.at, res.status, res.error, id);
   }
 
+  pruneOldAudit(olderThanMs: number): number {
+    const res = this.db.prepare("DELETE FROM audit_log WHERE at < ?").run(olderThanMs);
+    return Number(res.changes ?? 0);
+  }
+
+  quickIntegrityCheck(): { ok: boolean; detail: string } {
+    try {
+      const rows = this.db.prepare("PRAGMA quick_check").all() as Array<{ quick_check?: string }>;
+      const values = rows.map((r) => String(r.quick_check ?? Object.values(r)[0] ?? ""));
+      const ok = values.length === 1 && values[0] === "ok";
+      return { ok, detail: values.join("; ") || "unknown" };
+    } catch (e) {
+      return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  runMaintenance(opts: { now?: number; auditRetentionDays?: number; sessionGraceMs?: number } = {}): {
+    challenges: number;
+    sessions: number;
+    audit: number;
+  } {
+    const now = opts.now ?? Date.now();
+    const challenges = this.pruneAuthChallenges(now);
+    const sessions = this.pruneExpiredAuthSessions(now, opts.sessionGraceMs ?? 30 * 86_400_000);
+    const days = opts.auditRetentionDays ?? 90;
+    const audit = days > 0 ? this.pruneOldAudit(now - days * 86_400_000) : 0;
+    try {
+      this.db.exec("PRAGMA optimize;");
+    } catch {
+      /* ignore */
+    }
+    return { challenges, sessions, audit };
+  }
+
   async close(): Promise<void> {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
+    } catch {
+      /* ignore if read-only or already closing */
+    }
     this.db.close();
   }
 }

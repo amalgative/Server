@@ -169,6 +169,12 @@
     <!-- Overview -->
     <section class="tabpanel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
       <div class="kpi-grid" id="overviewKpis"></div>
+      <div class="card" id="readinessCard">
+        <div class="card-head">
+          <h2>Server Readiness</h2>
+        </div>
+        <div id="readinessList" style="display:grid;gap:8px"></div>
+      </div>
       <div class="card" id="codeCard">
         <h2>Create a room join code</h2>
         <p class="lede muted">Generate a temporary join code for a document or project room (Draft, Redline, or Sequence).</p>
@@ -398,6 +404,7 @@
           <h2>Storage, Endpoints &amp; Web PKI Relay</h2>
           <div class="row" style="gap:6px">
             <button class="ghost sm" id="updateCheckBtn" data-act="check-update">Check for updates</button>
+            <button class="ghost sm" id="diagBtn" data-act="download-diagnostics">Download diagnostics</button>
             <button class="ghost sm" id="backupBtn" data-act="download-backup">Download SQLite backup</button>
           </div>
         </div>
@@ -642,6 +649,21 @@
       <div class="kpi"><span class="stat-label">Live Rooms</span><span class="k-num">${liveRooms}</span><span class="k-sub">${clients} connected client${clients === 1 ? "" : "s"} <button class="ghost sm" data-jump="rooms" style="margin-left:6px">Open</button></span></div>
       <div class="kpi"><span class="stat-label">Hosts &amp; Services</span><span class="k-num">${hosts}</span><span class="k-sub">Mail: ${mailOn ? "on" : "off"} · PKI Relay: ${pkiOn ? "on" : "off"}</span></div>
     `;
+
+    const checks = Array.isArray(lastState.readiness) ? lastState.readiness : [];
+    $("readinessList").innerHTML = checks.length
+      ? checks
+          .map((c) => {
+            const cls = c.status === "ok" ? "ok" : c.status === "warn" ? "warn" : "";
+            const badge = c.status === "ok" ? "Ready" : c.status === "warn" ? "Attention" : "Info";
+            return `<div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">
+              <span class="pill ${cls}">${badge}</span>
+              <b>${esc(c.label)}</b>
+              <span class="muted">${esc(c.detail)}</span>
+            </div>`;
+          })
+          .join("")
+      : `<p class="muted">No readiness checks returned.</p>`;
   }
 
   async function makeCode() {
@@ -1411,6 +1433,36 @@
     }
   }
 
+  async function downloadDiagnostics(btn) {
+    btn.disabled = true;
+    say("backupMsg", "Generating redacted diagnostics bundle…");
+    try {
+      const res = await api("/admin/diagnostics");
+      if (!res.ok) {
+        let body = null;
+        try { body = await res.json(); } catch { /* not JSON */ }
+        say("backupMsg", refusal({ status: res.status, body }, "exporting diagnostics"), "err");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const disp = res.headers.get("content-disposition") || "";
+      const m = /filename="([^"]+)"/.exec(disp);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = m ? m[1] : "amalgative-diagnostics.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      say("backupMsg", `Diagnostics downloaded (${fmtBytes(blob.size)}).`, "ok");
+    } catch {
+      say("backupMsg", refusal({ status: 0, body: null }, "exporting diagnostics"), "err");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function mailTest(btn) {
     const to = $("mailTo").value.trim();
     if (!to) return say("mailMsg", "Type the address to send the test to.", "err");
@@ -1509,6 +1561,7 @@
       case "test-webhook": return void testWebhook(btn, id);
       case "delete-webhook": return void deleteWebhook(btn, id);
       case "check-update": return void checkUpdate(btn);
+      case "download-diagnostics": return void downloadDiagnostics(btn);
       case "download-backup": return void downloadBackup(btn);
       case "mail-test": return void mailTest(btn);
       case "copy-once": return void copyOnce(btn.closest(".once"), btn);

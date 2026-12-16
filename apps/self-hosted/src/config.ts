@@ -92,6 +92,8 @@ export interface SelfHostedConfig {
   backupKeep?: number;
   /** `AMED_STORAGE_WARN_MB` — surface warning in `/admin/state` when dataDir reaches this size (0 = disabled). */
   storageWarnMb?: number;
+  /** `AMED_AUDIT_RETENTION_DAYS` — days to retain audit log entries during maintenance (default 90; 0 = row-cap only). */
+  auditRetentionDays?: number;
 }
 
 function num(v: string | undefined, dflt: number): number {
@@ -151,5 +153,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     backupIntervalHours: num(env.AMED_BACKUP_INTERVAL_HOURS, 0),
     backupKeep: num(env.AMED_BACKUP_KEEP, 7),
     storageWarnMb: num(env.AMED_STORAGE_WARN_MB, 0),
+    auditRetentionDays: num(env.AMED_AUDIT_RETENTION_DAYS, 90),
   };
 }
