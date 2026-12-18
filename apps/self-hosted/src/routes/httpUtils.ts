@@ -20,6 +20,7 @@ import type { HuddleService } from "../huddles.ts";
 import type { AdminEventBus, LogBuffer } from "../liveEvents.ts";
 import type { Mailer } from "../mail.ts";
 import type { PlanroomService } from "../planrooms.ts";
+import type { UploadService } from "../uploads.ts";
 import type { WebhookService } from "../webhooks.ts";
 
 export const NAME = "amalgative-self-hosted";
@@ -57,6 +58,7 @@ export interface HttpCtx {
   handleExtraHttp?: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean) | null;
   logBuffer?: LogBuffer;
   adminEvents?: AdminEventBus;
+  uploads?: UploadService;
 }
 
 export const HTML_SECURITY_HEADERS: Record<string, string> = {
@@ -485,6 +487,17 @@ export function computeStorageBytes(
     blobDirBytes,
     totalBytes: nestedInDataDir ? dataBytes : dataBytes + blobDirBytes,
   };
+}
+
+export function storageQuotaExceeded(ctx: HttpCtx, incomingBytes: number): string | null {
+  const capMb = ctx.config.maxStorageMb ?? 0;
+  if (capMb <= 0) return null;
+  const capBytes = capMb * 1024 * 1024;
+  const { totalBytes } = computeStorageBytes(ctx.config.dataDir, ctx.config.blobDir);
+  if (totalBytes + Math.max(0, incomingBytes) > capBytes) {
+    return `server storage quota exceeded (${capMb} MB cap)`;
+  }
+  return null;
 }
 
 export async function buildDiagnosticsBundle(ctx: HttpCtx): Promise<Record<string, unknown>> {

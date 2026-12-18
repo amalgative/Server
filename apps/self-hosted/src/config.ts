@@ -92,6 +92,8 @@ export interface SelfHostedConfig {
   backupKeep?: number;
   /** `AMED_STORAGE_WARN_MB` — surface warning in `/admin/state` when dataDir reaches this size (0 = disabled). */
   storageWarnMb?: number;
+  /** `AMED_MAX_STORAGE_MB` — hard server storage cap rejecting new uploads with HTTP 413 (0 = unlimited). */
+  maxStorageMb?: number;
   /** `AMED_AUDIT_RETENTION_DAYS` — days to retain audit log entries during maintenance (default 90; 0 = row-cap only). */
   auditRetentionDays?: number;
   /** `AMED_BLOB_DIR` — optional external directory for PDF, markup-set, and Draft asset blobs (keeps `rooms.db` small). */
@@ -159,6 +161,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     backupIntervalHours: num(env.AMED_BACKUP_INTERVAL_HOURS, 0),
     backupKeep: num(env.AMED_BACKUP_KEEP, 7),
     storageWarnMb: num(env.AMED_STORAGE_WARN_MB, 0),
+    maxStorageMb: num(env.AMED_MAX_STORAGE_MB, 0),
     auditRetentionDays: num(env.AMED_AUDIT_RETENTION_DAYS, 90),
     blobDir: (env.AMED_BLOB_DIR ?? "").trim() || undefined,
     mdns: env.AMED_MDNS === "1",

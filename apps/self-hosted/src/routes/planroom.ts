@@ -3,7 +3,7 @@
  */
 
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { isAdminOperator, json, readBody, readPdfCapped, type HttpCtx } from "./httpUtils.ts";
+import { isAdminOperator, json, readBody, readPdfCapped, storageQuotaExceeded, type HttpCtx } from "./httpUtils.ts";
 
 export function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
   const p = url.pathname;
@@ -77,10 +77,14 @@ export function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, ur
     case "/markup-sets/attach": return post(() => pr.reattach({ planroomId, authorization }));
     case "/files": {
       if (req.method !== "PUT") return json(res, 405, { error: "method not allowed" });
+      const quotaErr = storageQuotaExceeded(ctx, Number(req.headers["content-length"]) || 0);
+      if (quotaErr) return json(res, 413, { reason: quotaErr });
       const q = url.searchParams;
-      return readPdfCapped(req, res, cap, (bytes, sha256) =>
-        send(pr.addFile({ planroomId, folder: q.get("folder"), name: q.get("name"), claimedSha256: q.get("sha256"), note: q.get("note"), bytes, sha256, authorization })),
-      );
+      return readPdfCapped(req, res, cap, (bytes, sha256) => {
+        const postQuotaErr = storageQuotaExceeded(ctx, bytes.byteLength);
+        if (postQuotaErr) return json(res, 413, { reason: postQuotaErr });
+        send(pr.addFile({ planroomId, folder: q.get("folder"), name: q.get("name"), claimedSha256: q.get("sha256"), note: q.get("note"), bytes, sha256, authorization }));
+      });
     }
   }
 
@@ -132,15 +136,20 @@ export function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, ur
       case "/break-checkout": return post((body) => pr.breakCheckout({ planroomId, fileId, authorization, body }));
       case "/checkin": {
         if (req.method !== "PUT") return json(res, 405, { error: "method not allowed" });
+        const quotaErr = storageQuotaExceeded(ctx, Number(req.headers["content-length"]) || 0);
+        if (quotaErr) return json(res, 413, { reason: quotaErr });
         const q = url.searchParams;
-        return readPdfCapped(req, res, cap, (bytes, sha256) =>
+        return readPdfCapped(req, res, cap, (bytes, sha256) => {
+          const postQuotaErr = storageQuotaExceeded(ctx, bytes.byteLength);
+          if (postQuotaErr) return json(res, 413, { reason: postQuotaErr });
           void pr
             .checkin({ planroomId, fileId, claimedSha256: q.get("sha256"), note: q.get("note"), bytes, sha256, authorization })
             .then((r) => {
               if (r.status < 300) ctx.webhooks.emit({ actor: "planroom", action: "planroom.checkin", target: `${planroomId}/${fileId}` });
               json(res, r.status, r.body);
             })
-            .catch(() => json(res, 500, { error: "internal" })));
+            .catch(() => json(res, 500, { error: "internal" }));
+        });
       }
     }
   }

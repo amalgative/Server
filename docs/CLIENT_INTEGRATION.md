@@ -8,7 +8,14 @@ Amalgative Server (`@amalgative/*`, Apache-2.0 open source) is the shared backen
 
 Before connecting over WebSocket, clients can inspect server capabilities over HTTP:
 
-- `GET /info` returns `{ name, version, build, rooms, license: "Apache-2.0", adminConfigured, pkiRelay: { enabled }, auth, schemas }`, where `schemas` lists expected schema versions per product (`{ protocol, redline, sequence, draft, huddle, planroom }`).
+- `GET /info` returns `{ name, version, build, rooms, license: "Apache-2.0", adminConfigured, connectUri, pkiRelay: { enabled }, mdns: { enabled, service }, resumableUploads: { enabled, endpoint, maxChunkBytes }, auth, schemas }`, where `schemas` lists expected schema versions per product (`{ protocol, redline, sequence, draft, huddle, planroom }`).
+- **One-Click Connect URI (`amalgative://connect`):** `/info.connectUri` and the `/admin` **Connect / QR** dialog emit `amalgative://connect?url=<baseUrl>[&pki=/pki]`. Desktop/web clients handling this scheme configure the server base URL and (when `pki` is present) automatically point Web PKI revocation/TSA calls at `<baseUrl>/pki`.
+- **LAN mDNS Discovery (`AMED_MDNS=1`):** When enabled, the server answers multicast DNS queries for `_amalgative._tcp.local` with TXT records (`v=<version>`, `path=/`, `pki=1|0`).
+- **Chunked / Resumable Uploads (`/uploads`):**
+  1. `POST /uploads` (`Authorization: Bearer <ticket>`, JSON `{ target: "huddle" | "planroom" | "planroom-checkin" | "draft-asset", targetId, docId?, fileId?, folder?, name?, pages?, note?, contentType?, totalBytes, sha256 }`) -> `201 { uploadId, chunkSize: 4194304, maxChunkBytes: 8388608, offset: 0, totalBytes, expiresAt }` (or `413 { reason }` if over `AMED_MAX_PDF_MB` / `AMED_MAX_STORAGE_MB`).
+  2. `PATCH /uploads/:uploadId` (raw bytes, `X-Upload-Offset: <start>` or `Content-Range: bytes <start>-<end>/<total>`) -> `200 { uploadId, offset, totalBytes }` (or `409 { reason, expectedOffset }` to resume cleanly).
+  3. `GET /uploads/:uploadId` returns `{ uploadId, offset, totalBytes, complete }` for reconnect recovery.
+  4. `POST /uploads/:uploadId/commit` verifies full length + SHA-256 (`422` on mismatch) and commits atomically into the target Huddle, Plan Room, or Draft Space. `DELETE /uploads/:uploadId` aborts and cleans up staging files.
 - `GET /auth/config` returns `{ mode, emailEnabled, oidcEnabled, oidcIssuer, allowedDomains, sessionTtlHours, legacyJoinAllowed }`.
   - When `mode === "off"` (default LAN mode), prompt for a join code (`hello.token`) or allow open LAN connections.
   - When `emailEnabled` or `oidcEnabled` is true, present sign-in buttons (Email OTP / Magic-Link and/or OIDC SSO) that mint a vouched `ams_...` bearer token. See [IDENTITY.md](IDENTITY.md).

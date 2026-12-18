@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -160,6 +160,29 @@ test("DiskBlobStore and SqliteStore({ blobDir }) offload blobs cleanly and read 
 
     await extStore.deleteHuddle("hud-aaaaaaaaaaaaaaaa");
     assert.equal(extStore.blobStats().externalCount, 2);
+
+    // GC removes old orphaned .blob and .tmp files while preserving live blobs and recent temps
+    const orphanBlob = join(blobDir, "ff", `${"f".repeat(64)}.blob`);
+    const oldTmp = join(blobDir, "ff", `${"e".repeat(64)}.blob.1.abcd.tmp`);
+    const freshTmp = join(blobDir, "ff", `${"d".repeat(64)}.blob.2.ef01.tmp`);
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(join(blobDir, "ff"), { recursive: true });
+    writeFileSync(orphanBlob, new Uint8Array([1, 2, 3, 4, 5]));
+    writeFileSync(oldTmp, new Uint8Array([6, 7, 8]));
+    writeFileSync(freshTmp, new Uint8Array([9]));
+    const past = new Date(Date.now() - 120_000);
+    utimesSync(orphanBlob, past, past);
+    utimesSync(oldTmp, past, past);
+
+    const dry = extStore.gcExternalBlobs({ dryRun: true });
+    assert.equal(dry.orphanCount, 2);
+    assert.equal(dry.reclaimedBytes, 8);
+
+    const real = extStore.gcExternalBlobs({ dryRun: false });
+    assert.equal(real.orphanCount, 2);
+    assert.equal(real.reclaimedBytes, 8);
+    assert.equal(extStore.blobStats().externalCount, 2);
+    assert.deepEqual(await extStore.getBlob("legacy/inline"), new Uint8Array([1, 2, 3, 4]));
   } finally {
     await extStore.close();
     rmSync(dir, { recursive: true, force: true });

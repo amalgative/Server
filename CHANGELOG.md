@@ -2,6 +2,14 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.11
+
+### Added
+- **Native Linux `.deb` / `.rpm` packaging & Windows installer CI:** Added pure-Node `.deb` builder and `.rpm` spec generator (`tools/package-linux.mjs`), automated `.deb` and `.rpm` release assets in `.github/workflows/release.yml`, optional `publish-package-managers` release job (Homebrew tap / Scoop bucket), and `windows-installer-smoke` (`tools/smoke-install-win.ps1`) in `.github/workflows/gate.yml`.
+- **Resumable chunked uploads (`/uploads*`):** Added disk-backed resumable upload endpoints (`POST /uploads`, `GET /uploads/:id`, `PATCH /uploads/:id` with `X-Upload-Offset`/`Content-Range` and `409` offset mismatch recovery, `POST /uploads/:id/commit` with SHA-256 verification, and `DELETE /uploads/:id`) for large Huddle, Plan Room, and Draft Space XREF uploads, with restart recovery and 24-hour expiration sweeps.
+- **External blob garbage collection & hard storage quota cap:** Added `DiskBlobStore.listFilesSync()`, `SqliteStore.gcExternalBlobs()`, `doctor.mjs gc-blobs`, `POST /admin/blobs/gc` with a **Clean orphan blobs** button in `/admin`, and optional `AMED_MAX_STORAGE_MB` quota enforcement (`413` with reason) on Huddle, Plan Room, and Draft Space uploads.
+- **`amalgative://connect` URI & client handoff:** Added `connectUri` (`amalgative://connect?url=...`), mDNS service hints, and `resumableUploads` metadata to `GET /info`, updated the `/admin` Connect / QR modal to display and QR-encode `amalgative://connect`, and documented client integration in `docs/CLIENT_INTEGRATION.md`.
+
 ## 0.2.10
 
 ### Added & Hardened

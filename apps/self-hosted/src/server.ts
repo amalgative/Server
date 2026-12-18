@@ -52,7 +52,9 @@ import { lanAddresses, prepareLaunch, launchBanner, type LaunchPlan } from "./fi
 import { AdminEventBus, LogBuffer } from "./liveEvents.ts";
 import { startMdnsResponder, type MdnsHandle } from "./mdns.ts";
 import { createPkiRelayHandler, matchPkiRoute } from "./pkiRelay.ts";
+import { createUploadService, MAX_CHUNK_BYTES } from "./uploads.ts";
 import {
+  computeStorageBytes,
   dirBytes,
   downloadContentType,
   endHtml,
@@ -70,6 +72,7 @@ import {
   readPdfCapped,
   readRaw,
   resolveAdminAccess,
+  storageQuotaExceeded,
   VERSION,
   type HttpCtx,
 } from "./routes/httpUtils.ts";
@@ -201,6 +204,22 @@ export async function startSelfHostedServer(
   });
   planroomsRef = planrooms;
   const draftSpaces = createDraftSpaceService({ store, secret, hostCode: config.hostCode ?? "", rooms: manager });
+  const uploads = createUploadService({
+    dataDir: config.dataDir,
+    maxPdfMb: config.maxPdfMb ?? 250,
+    checkStorageQuota: (incomingBytes) => {
+      const capMb = config.maxStorageMb ?? 0;
+      if (capMb <= 0) return null;
+      const { totalBytes } = computeStorageBytes(config.dataDir, config.blobDir);
+      return totalBytes + Math.max(0, incomingBytes) > capMb * 1024 * 1024
+        ? `server storage quota exceeded (${capMb} MB cap)`
+        : null;
+    },
+    huddles,
+    planrooms,
+    draftSpaces,
+    onPlanroomCheckin: (target) => webhooks.emit({ actor: "planroom", action: "planroom.checkin", target }),
+  });
 
   const stopPlanroomRetention = planrooms.startRetention();
   const stopSweeper = startSweeper(store, { rooms: manager });
@@ -227,6 +246,8 @@ export async function startSelfHostedServer(
   const maintenanceTimer = setInterval(() => {
     try {
       store.runMaintenance({ now: Date.now(), auditRetentionDays: config.auditRetentionDays ?? 90 });
+      if (config.blobDir) store.gcExternalBlobs();
+      uploads.sweep();
     } catch (e) {
       logLine(logFmt, "warn", NAME, `maintenance failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -373,6 +394,7 @@ export async function startSelfHostedServer(
       handleExtraHttp: extensions?.handleExtraHttp ?? null,
       logBuffer,
       adminEvents,
+      uploads,
     });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
@@ -554,6 +576,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     return;
   }
 
+  if (ctx.uploads?.handleHttp(req, res, url)) return;
   if (p === "/planrooms" || p.startsWith("/planrooms/")) return handlePlanroomHttp(req, res, url, ctx);
   if (p === "/draft-spaces" || p.startsWith("/draft-spaces/")) return handleDraftSpaceHttp(req, res, url, ctx);
 
@@ -707,8 +730,12 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   if (docRoute) {
     const [, huddleId, docId, tail] = docRoute as unknown as [string, string, string, string | undefined];
     if (req.method === "PUT" && !tail) {
+      const quotaErr = storageQuotaExceeded(ctx, Number(req.headers["content-length"]) || 0);
+      if (quotaErr) return json(res, 413, { reason: quotaErr });
       const cap = (ctx.config.maxPdfMb ?? 250) * 1024 * 1024;
       return readPdfCapped(req, res, cap, (bytes, sha256) => {
+        const postQuotaErr = storageQuotaExceeded(ctx, bytes.byteLength);
+        if (postQuotaErr) return json(res, 413, { reason: postQuotaErr });
         ctx.huddles
           .putDocument({ huddleId, docId, name: url.searchParams.get("name") ?? "", pages: url.searchParams.get("pages"), bytes, sha256, authorization: req.headers.authorization })
           .then((r) => json(res, r.status, r.body))
@@ -786,6 +813,12 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   }
 
   if (req.method === "GET" && p === "/info") {
+    const scheme = ctx.runtime.useTls ? "https" : "http";
+    const reqHost = typeof req.headers.host === "string" && req.headers.host.trim() ? req.headers.host.trim() : `localhost:${ctx.runtime.port}`;
+    const baseUrl = (ctx.config.publicUrl || `${scheme}://${reqHost}`).replace(/\/+$/, "");
+    const connectParams = new URLSearchParams({ url: baseUrl });
+    if (ctx.config.pkiRelay) connectParams.set("pki", "/pki");
+    const connectUri = `amalgative://connect?${connectParams.toString()}`;
     return json(res, 200, {
       name: NAME,
       version: VERSION,
@@ -793,8 +826,10 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       rooms: ctx.manager.size(),
       license: "Apache-2.0",
       adminConfigured: !!ctx.config.adminToken,
+      connectUri,
       pkiRelay: { enabled: !!ctx.config.pkiRelay },
-      mdns: { enabled: !!ctx.config.mdns },
+      mdns: { enabled: !!ctx.config.mdns, service: "_amalgative._tcp.local" },
+      resumableUploads: { enabled: true, endpoint: "/uploads", maxChunkBytes: MAX_CHUNK_BYTES },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
       ...(ctx.extraCapabilities ? { capabilities: ctx.extraCapabilities } : {}),

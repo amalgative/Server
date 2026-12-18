@@ -4,8 +4,8 @@
  * offload adapters to share one Apache-2.0 storage contract.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 
 export interface BlobMeta {
   size: number;
@@ -131,6 +131,57 @@ export class DiskBlobStore implements BlobStore {
       if (isEnoent(err)) return false;
       throw err;
     }
+  }
+
+  listFilesSync(): Array<{
+    relPath: string;
+    fullPath: string;
+    hash: string | null;
+    isTemp: boolean;
+    bytes: number;
+    mtimeMs: number;
+  }> {
+    const out: Array<{
+      relPath: string;
+      fullPath: string;
+      hash: string | null;
+      isTemp: boolean;
+      bytes: number;
+      mtimeMs: number;
+    }> = [];
+    const stack = [this.rootDir];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      let entries;
+      try {
+        entries = readdirSync(cur, { withFileTypes: true });
+      } catch (err) {
+        if (isEnoent(err)) continue;
+        throw err;
+      }
+      for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue;
+        const fullPath = join(cur, ent.name);
+        if (ent.isDirectory()) {
+          stack.push(fullPath);
+          continue;
+        }
+        if (!ent.isFile()) continue;
+        const st = statSync(fullPath);
+        const relPath = relative(this.rootDir, fullPath).replace(/\\/g, "/");
+        const blobMatch = /^([0-9a-f]{64})\.blob$/i.exec(ent.name);
+        const isTemp = ent.name.endsWith(".tmp");
+        out.push({
+          relPath,
+          fullPath,
+          hash: blobMatch ? blobMatch[1]!.toLowerCase() : null,
+          isTemp,
+          bytes: st.size,
+          mtimeMs: st.mtimeMs,
+        });
+      }
+    }
+    return out;
   }
 
   async put(key: string, bytes: Uint8Array, _opts?: { contentType?: string }): Promise<void> {

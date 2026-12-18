@@ -1651,8 +1651,12 @@
       ? `External <code>AMED_BLOB_DIR</code>: <code>${esc(st.blobDir)}</code> (${bs.externalCount || 0} external blob${bs.externalCount === 1 ? "" : "s"}${bs.inlineCount ? `, ${bs.inlineCount} inline waiting offload` : ""})`
       : `All ${bs.inlineCount || 0} blob${bs.inlineCount === 1 ? "" : "s"} currently stored inline in <code>rooms.db</code>. Set <code>AMED_BLOB_DIR</code> to offload large repositories onto disk.`;
 
-    const offloadBtn = st.blobDir && (bs.inlineCount || 0) > 0
-      ? `<div style="margin-top:8px"><button class="ghost sm" data-act="offload-blobs">Offload ${bs.inlineCount} inline blob${bs.inlineCount === 1 ? "" : "s"} to disk</button></div>`
+    const offloadBtn = st.blobDir
+      ? `<div class="row" style="margin-top:8px;gap:6px">` +
+        ((bs.inlineCount || 0) > 0
+          ? `<button class="ghost sm" data-act="offload-blobs">Offload ${bs.inlineCount} inline blob${bs.inlineCount === 1 ? "" : "s"} to disk</button>`
+          : "") +
+        `<button class="ghost sm" data-act="gc-blobs">Clean orphan blobs</button></div>`
       : "";
 
     $("storageBreakdownBody").innerHTML = `
@@ -2822,6 +2826,26 @@
     refresh();
   }
 
+  async function gcBlobs(btn) {
+    btn.disabled = true;
+    const dry = await call("/admin/blobs/gc", { method: "POST", body: JSON.stringify({ dryRun: true }) });
+    btn.disabled = false;
+    if (!dry.ok) return say("backupMsg", refusal(dry, "scanning orphan blobs"), "err");
+    if (!dry.body.orphanCount) return say("backupMsg", `Scanned ${dry.body.scannedFiles} file(s) — no orphan blobs found.`, "ok");
+    const yes = await confirmStep({
+      title: `Remove ${dry.body.orphanCount} orphan blob file(s)?`,
+      body: `<p>Reclaims <b>${esc(fmtBytes(dry.body.reclaimedBytes))}</b> from unreferenced <code>.blob</code> and stale <code>.tmp</code> files in <code>AMED_BLOB_DIR</code>.</p>`,
+      ok: "Clean orphan blobs", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/blobs/gc", { method: "POST", body: JSON.stringify({ dryRun: false }) });
+    btn.disabled = false;
+    if (!r.ok) return say("backupMsg", refusal(r, "cleaning orphan blobs"), "err");
+    say("backupMsg", `Reclaimed ${r.body.orphanCount} orphan file(s) (${fmtBytes(r.body.reclaimedBytes)}).`, "ok");
+    refresh();
+  }
+
   let pendingRestoreFlag = false;
   async function loadBackups() {
     const r = await call("/admin/backups");
@@ -3214,9 +3238,13 @@
     const wsUrl = primaryUrl.replace(/^http/i, "ws");
     const loginUrl = primaryUrl + "/login";
     const pkiUrl = primaryUrl + ((s.pkiRelay && s.pkiRelay.path) || "/pki");
+    const connectParams = new URLSearchParams({ url: primaryUrl });
+    if (s.pkiRelay && s.pkiRelay.enabled) connectParams.set("pki", (s.pkiRelay.path || "/pki"));
+    const connectUri = "amalgative://connect?" + connectParams.toString();
     const mdnsOn = !!(s.mdns && s.mdns.enabled);
-    $("connectQrBox").innerHTML = qrSvg(primaryUrl);
+    $("connectQrBox").innerHTML = qrSvg(connectUri);
     $("connectMetaBody").innerHTML = `
+      <div><b>One-Click Connect URI</b><div class="row" style="margin-top:3px"><code>${esc(connectUri)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(connectUri)}">Copy</button></div></div>
       <div><b>Primary URL</b><div class="row" style="margin-top:3px"><code>${esc(primaryUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(primaryUrl)}">Copy</button></div></div>
       <div><b>WebSocket URL</b><div class="row" style="margin-top:3px"><code>${esc(wsUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(wsUrl)}">Copy</button></div></div>
       <div><b>Sign-In Portal</b><div class="row" style="margin-top:3px"><code>${esc(loginUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(loginUrl)}">Copy</button></div></div>
@@ -3456,6 +3484,7 @@
         case "dl-backup-file": return void downloadBackupFile(btn, id);
         case "del-backup-file": return void deleteBackupFile(btn, id);
         case "offload-blobs": return void offloadBlobs(btn);
+        case "gc-blobs": return void gcBlobs(btn);
         case "save-settings": return void saveSettings(btn);
         case "open-create": return void openCreateDialog(btn.dataset.kind || "huddle");
         case "open-connect": return void openConnectDialog();

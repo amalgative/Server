@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.10"
+  version: "0.2.11"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -420,6 +420,58 @@ paths:
       responses:
         "200":
           description: Offload summary (moved count and bytes)
+  /admin/blobs/gc:
+    post:
+      summary: Garbage-collect unreferenced .blob and stale .tmp files in AMED_BLOB_DIR
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: GC summary (scanned, orphan count, reclaimed bytes)
+  /uploads:
+    post:
+      summary: Create a chunked/resumable upload session for Huddles, Plan Rooms, or Draft Spaces
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "201":
+          description: Created upload session with chunkSize and initial offset
+  /uploads/{uploadId}:
+    get:
+      summary: Query current byte offset of a resumable upload session
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "200":
+          description: Upload session progress
+    patch:
+      summary: Append a sequential chunk (X-Upload-Offset or Content-Range)
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "200":
+          description: Updated upload offset
+        "409":
+          description: Offset mismatch with expectedOffset
+    delete:
+      summary: Abort and clean up a staged upload session
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "200":
+          description: Upload session aborted
+  /uploads/{uploadId}/commit:
+    post:
+      summary: Verify SHA-256 and commit a completed resumable upload into its target room
+      security:
+        - RoomTicketBearer: []
+      responses:
+        "200":
+          description: Target commit response
+        "201":
+          description: Target creation response
+        "422":
+          description: SHA-256 mismatch
   /admin/logs:
     get:
       summary: Read recent in-memory server log entries

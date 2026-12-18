@@ -27,12 +27,27 @@ jobs:
       - run: npm test
       - name: Build cross-platform server zips
         run: node tools/package-server.mjs
+      - name: Build Linux .deb packages and .rpm spec
+        run: |
+          node tools/package-linux.mjs dist/server
+          for d in dist/server/*.deb; do dpkg-deb --info "$d"; done
+      - name: Build Linux x86_64 .rpm package
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null
+          VER=$(node -p "require('./apps/self-hosted/package.json').version")
+          mkdir -p "$HOME/rpmbuild/SOURCES" "$HOME/rpmbuild/SPECS" "$HOME/rpmbuild/RPMS"
+          cp "dist/server/amalgative-server-${VER}-linux-x64.zip" "$HOME/rpmbuild/SOURCES/"
+          cp "dist/server/amalgative-server.spec" "$HOME/rpmbuild/SPECS/"
+          rpmbuild -bb "$HOME/rpmbuild/SPECS/amalgative-server.spec"
+          find "$HOME/rpmbuild/RPMS" -name '*.rpm' -exec cp {} dist/server/ \;
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: amalgative-server-bundles
           path: |
             dist/server/*.zip
+            dist/server/*.deb
+            dist/server/*.rpm
             dist/server/SHA256SUMS.txt
             dist/server/latest.json
             dist/server/amalgative-server.rb
@@ -43,12 +58,42 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          ASSETS=(dist/server/*.zip dist/server/*.deb dist/server/*.rpm dist/server/SHA256SUMS.txt dist/server/latest.json dist/server/amalgative-server.rb dist/server/amalgative-server.scoop.json)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/server/*.zip dist/server/SHA256SUMS.txt dist/server/latest.json dist/server/amalgative-server.rb dist/server/amalgative-server.scoop.json --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG" dist/server/*.zip dist/server/SHA256SUMS.txt dist/server/latest.json dist/server/amalgative-server.rb dist/server/amalgative-server.scoop.json \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "Amalgative Server $TAG" \
               --generate-notes
+          fi
+
+  publish-package-managers:
+    name: update Homebrew tap & Scoop bucket
+    needs: [release-bundles]
+    if: startsWith(github.ref, 'refs/tags/v') && env.TAP_PUSH_TOKEN != ''
+    env:
+      TAP_PUSH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: amalgative-server-bundles
+          path: artifacts
+      - name: Update amalgative/homebrew-tap and amalgative/scoop-bucket
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          git config --global user.name "amalgative-release-bot"
+          git config --global user.email "releases@amalgative.com"
+          if git clone "https://x-access-token:${TAP_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" hb; then
+            mkdir -p hb/Formula
+            cp artifacts/amalgative-server.rb hb/Formula/amalgative-server.rb
+            (cd hb && git add Formula/amalgative-server.rb && (git diff --cached --quiet || (git commit -m "amalgative-server ${TAG}" && git push origin HEAD)))
+          fi
+          if git clone "https://x-access-token:${TAP_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/scoop-bucket.git" sc; then
+            mkdir -p sc/bucket
+            cp artifacts/amalgative-server.scoop.json sc/bucket/amalgative-server.json
+            (cd sc && git add bucket/amalgative-server.json && (git diff --cached --quiet || (git commit -m "amalgative-server ${TAG}" && git push origin HEAD)))
           fi
 
   docker:

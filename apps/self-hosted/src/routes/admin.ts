@@ -53,6 +53,7 @@ const EDITABLE_SETTING_KEYS = [
   "AMED_BACKUP_INTERVAL_HOURS",
   "AMED_BACKUP_KEEP",
   "AMED_STORAGE_WARN_MB",
+  "AMED_MAX_STORAGE_MB",
   "AMED_MDNS",
   "AMED_BLOB_DIR",
   "AMED_MAIL_FROM",
@@ -858,6 +859,25 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     return true;
   }
 
+  if (req.method === "POST" && p === "/admin/blobs/gc") {
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
+    if (!ctx.config.blobDir) { json(res, 400, { error: "AMED_BLOB_DIR is not configured" }); return true; }
+    readBody(req, res, (body) => {
+      const dryRun = Boolean((body as { dryRun?: unknown })?.dryRun);
+      try {
+        const result = ctx.store.gcExternalBlobs({ dryRun });
+        if (!dryRun) {
+          ctx.webhooks.emit({ actor: access.actor, action: "blobs.gc", target: ctx.config.blobDir!, detail: `${result.orphanCount} orphans (${result.reclaimedBytes} bytes)` });
+        }
+        return json(res, 200, { ok: true, ...result });
+      } catch {
+        return json(res, 500, { error: "blob garbage collection failed" });
+      }
+    });
+    return true;
+  }
+
   if (req.method === "GET" && p === "/admin/logs") {
     if (!requireAdminRead(req, res, ctx)) return true;
     const limitRaw = url.searchParams.get("limit");
@@ -928,7 +948,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
           if (k === "AMED_AUTH_MODE" && s && !["off", "optional", "required"].includes(s)) {
             return json(res, 400, { error: "AMED_AUTH_MODE must be off, optional, or required" });
           }
-          if ((k === "AMED_BACKUP_INTERVAL_HOURS" || k === "AMED_BACKUP_KEEP" || k === "AMED_STORAGE_WARN_MB") && s && !/^\d+$/.test(s)) {
+          if ((k === "AMED_BACKUP_INTERVAL_HOURS" || k === "AMED_BACKUP_KEEP" || k === "AMED_STORAGE_WARN_MB" || k === "AMED_MAX_STORAGE_MB") && s && !/^\d+$/.test(s)) {
             return json(res, 400, { error: `${k} must be a non-negative integer` });
           }
           if ((WRITE_ONLY_SETTING_KEYS as readonly string[]).includes(k) && s === "") continue;

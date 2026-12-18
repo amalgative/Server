@@ -3,7 +3,7 @@
  */
 
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { isAdminOperator, json, readBody, readPdfCapped, type HttpCtx } from "./httpUtils.ts";
+import { isAdminOperator, json, readBody, readPdfCapped, storageQuotaExceeded, type HttpCtx } from "./httpUtils.ts";
 
 export function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
   const p = url.pathname;
@@ -74,8 +74,12 @@ export function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, 
       });
     case "/assets": {
       if (req.method !== "PUT") return json(res, 405, { error: "method not allowed" });
+      const quotaErr = storageQuotaExceeded(ctx, Number(req.headers["content-length"]) || 0);
+      if (quotaErr) return json(res, 413, { reason: quotaErr });
       const q = url.searchParams;
-      return readPdfCapped(req, res, cap, (bytes, sha256) =>
+      return readPdfCapped(req, res, cap, (bytes, sha256) => {
+        const postQuotaErr = storageQuotaExceeded(ctx, bytes.byteLength);
+        if (postQuotaErr) return json(res, 413, { reason: postQuotaErr });
         send(
           ds.putAsset({
             spaceId,
@@ -86,8 +90,8 @@ export function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, 
             sha256,
             authorization,
           }),
-        ),
-      );
+        );
+      });
     }
   }
 

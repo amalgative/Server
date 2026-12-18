@@ -10,6 +10,7 @@
  */
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
+import { unlinkSync } from "node:fs";
 import { DiskBlobStore, type BlobMeta, type BlobStore } from "./blobs.ts";
 import {
   WorkspacePermissionsSchema,
@@ -833,6 +834,41 @@ export class SqliteStore
       remainingInlineCount: this.blobStats().inlineCount,
       dryRun: false,
     };
+  }
+
+  gcExternalBlobs(opts?: { dryRun?: boolean; minAgeMs?: number; nowMs?: number }): {
+    scannedFiles: number;
+    orphanCount: number;
+    reclaimedBytes: number;
+    dryRun: boolean;
+  } {
+    if (!this.diskBlobs) {
+      throw new Error("gcExternalBlobs requires SqliteStore to be opened with blobDir");
+    }
+    const dryRun = Boolean(opts?.dryRun);
+    const minAgeMs = Math.max(0, opts?.minAgeMs ?? 60_000);
+    const cutoffMs = (opts?.nowMs ?? Date.now()) - minAgeMs;
+    const rows = this.db.prepare("SELECT key FROM blob_external").all() as { key: string }[];
+    const liveHashes = new Set(rows.map((r) => createHash("sha256").update(r.key, "utf8").digest("hex")));
+
+    const files = this.diskBlobs.listFilesSync();
+    let orphanCount = 0;
+    let reclaimedBytes = 0;
+    for (const f of files) {
+      if (f.mtimeMs > cutoffMs) continue;
+      const isOrphanBlob = f.hash !== null && !liveHashes.has(f.hash);
+      if (!f.isTemp && !isOrphanBlob) continue;
+      orphanCount += 1;
+      reclaimedBytes += f.bytes;
+      if (!dryRun) {
+        try {
+          unlinkSync(f.fullPath);
+        } catch {
+          /* ignore ENOENT under concurrent deletion */
+        }
+      }
+    }
+    return { scannedFiles: files.length, orphanCount, reclaimedBytes, dryRun };
   }
 
   async putBlob(key: string, bytes: Uint8Array): Promise<void> {

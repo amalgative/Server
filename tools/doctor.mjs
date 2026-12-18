@@ -202,6 +202,26 @@ export async function runOffloadBlobs({
   };
 }
 
+export async function runGcBlobs({ dataDir, blobDir, dryRun = false, minAgeMs = 60_000 } = {}) {
+  const dir = resolve(dataDir || process.env.AMED_DATA_DIR || "./data");
+  const rawBlobDir = (blobDir || process.env.AMED_BLOB_DIR || "").trim();
+  if (!rawBlobDir) {
+    throw new Error("Usage: node tools/doctor.mjs gc-blobs <blobDir> [--data-dir <dir>] [--dry-run]");
+  }
+  const resolvedBlobDir = resolve(rawBlobDir);
+  const dbPath = join(dir, "rooms.db");
+  if (!existsSync(dbPath)) {
+    throw new Error(`Database not found at ${dbPath}`);
+  }
+  const store = new SqliteStore(dbPath, { blobDir: resolvedBlobDir });
+  try {
+    const result = store.gcExternalBlobs({ dryRun, minAgeMs });
+    return { dbPath, blobDir: resolvedBlobDir, ...result };
+  } finally {
+    await store.close();
+  }
+}
+
 function parseDoctorArgs(argv) {
   let cmd = "check";
   const flags = { dryRun: false };
@@ -274,8 +294,14 @@ if (invokedDirectly) {
           `Offloaded ${r.migratedCount} inline blob(s) (${r.migratedBytes} bytes) to ${r.blobDir}; rooms.db ${r.beforeDbBytes} -> ${r.afterDbBytes} bytes`,
         );
       }
+    } else if (cmd === "gc-blobs") {
+      const blobDir = flags.blobDir || positionals[0] || process.env.AMED_BLOB_DIR;
+      const r = await runGcBlobs({ dataDir, blobDir, dryRun: flags.dryRun });
+      console.log(
+        `${r.dryRun ? "DRY RUN: " : ""}GC scanned ${r.scannedFiles} file(s) in ${r.blobDir}; ${r.dryRun ? "would reclaim" : "reclaimed"} ${r.orphanCount} orphan(s) (${r.reclaimedBytes} bytes)`,
+      );
     } else {
-      throw new Error(`Unknown command "${cmd}". Expected check | backup | restore | offload-blobs.`);
+      throw new Error(`Unknown command "${cmd}". Expected check | backup | restore | offload-blobs | gc-blobs.`);
     }
   } catch (e) {
     console.error(`ERROR: ${e instanceof Error ? e.message : String(e)}`);

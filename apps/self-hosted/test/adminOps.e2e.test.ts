@@ -366,3 +366,44 @@ test("backup verification, staged restore, and startup DB swap work safely end-t
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("admin blobs gc removes old orphaned blobs without touching live blobs", async () => {
+  const { mkdirSync, utimesSync, writeFileSync } = await import("node:fs");
+  const root = mkdtempSync(join(tmpdir(), "amed-ops-gc-"));
+  const dataDir = join(root, "data");
+  const blobDir = join(root, "blobs");
+  const server = await startSelfHostedServer(baseCfg(dataDir, { blobDir }));
+  const http = server.url.replace(/^ws/, "http");
+  try {
+    const orphanDir = join(blobDir, "aa");
+    mkdirSync(orphanDir, { recursive: true });
+    const orphanFile = join(orphanDir, `${"a".repeat(64)}.blob`);
+    writeFileSync(orphanFile, Buffer.from("orphan-bytes"));
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(orphanFile, old, old);
+
+    const dry = await rjson(
+      await fetch(`${http}/admin/blobs/gc`, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ dryRun: true }),
+      }),
+    );
+    assert.equal(dry.ok, true);
+    assert.equal(dry.orphanCount, 1);
+
+    const real = await rjson(
+      await fetch(`${http}/admin/blobs/gc`, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ dryRun: false }),
+      }),
+    );
+    assert.equal(real.ok, true);
+    assert.equal(real.orphanCount, 1);
+    assert.equal(real.reclaimedBytes, 12);
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

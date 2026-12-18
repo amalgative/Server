@@ -125,3 +125,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node tools/smoke-install.mjs
+
+  windows-installer-smoke:
+    name: windows installer + doctor smoke test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - shell: pwsh
+        run: ./tools/smoke-install-win.ps1
