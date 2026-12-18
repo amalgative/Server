@@ -48,6 +48,8 @@ services:
       AMED_BACKUP_INTERVAL_HOURS: ${AMED_BACKUP_INTERVAL_HOURS:-}
       AMED_BACKUP_KEEP: ${AMED_BACKUP_KEEP:-}
       AMED_STORAGE_WARN_MB: ${AMED_STORAGE_WARN_MB:-}
+      AMED_BLOB_DIR: ${AMED_BLOB_DIR:-}
+      AMED_MDNS: ${AMED_MDNS:-}
     volumes:
       - amed-data:/data
     restart: unless-stopped

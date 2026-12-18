@@ -709,6 +709,37 @@
   dialog h3 { margin: 0 0 8px; font-size: 15px; }
   dialog ul { margin: 8px 0; padding-left: 18px; }
   dialog .row { justify-content: flex-end; margin-top: 14px; }
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+  .field { display: grid; gap: 4px; }
+  .field label { font-size: 11px; font-weight: 600; color: var(--text-dim); }
+  .field input, .field select { width: 100%; }
+  .log-stream {
+    max-height: 240px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--bg-sunk);
+    font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    padding: 6px 8px;
+    display: grid;
+    gap: 3px;
+  }
+  .log-line { display: flex; gap: 8px; align-items: baseline; white-space: pre-wrap; word-break: break-word; }
+  .log-time { color: var(--text-dim); flex-shrink: 0; }
+  .log-lvl { font-weight: 700; width: 40px; flex-shrink: 0; text-transform: uppercase; }
+  .log-lvl.info { color: var(--accent); }
+  .log-lvl.warn { color: var(--warn); }
+  .log-lvl.error { color: var(--danger); }
+  .qr-grid { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .qr-box {
+    background: #ffffff;
+    padding: 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .qr-box svg { display: block; width: 148px; height: 148px; }
+  .qr-meta { flex: 1; min-width: 220px; display: grid; gap: 8px; font-size: 12px; }
 
   /* Responsive: <= 1239px (keeps 1000x900 probe overflow = 0px) */
   @media (max-width: 1239px) {
@@ -830,11 +861,16 @@
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h2.5l1.5-4 2.5 8 1.7-4H14"/></svg>
           <span class="tab-label">Email &amp; Diagnostics</span>
         </button>
+        <button class="tab" role="tab" id="tab-settings" data-tab="settings" aria-selected="false" aria-controls="panel-settings">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+          <span class="tab-label">Settings</span>
+        </button>
       </nav>
 
       <div class="rail-foot">
         <div class="rail-foot-label">Quick Actions</div>
         <div class="rail-actions">
+          <button class="ghost sm" data-act="open-connect">Connect / QR</button>
           <a class="btn-link" href="/login" target="_blank" rel="noopener noreferrer">Open /login page</a>
           <button class="ghost sm" data-act="download-backup">Download backup</button>
           <button class="ghost sm" data-act="download-diagnostics">Export diagnostics</button>
@@ -852,6 +888,7 @@
             <p class="panel-sub">Real-time collaboration rooms, storage allocation, readiness checks, and recent audit events.</p>
           </div>
           <div class="row">
+            <button class="ghost sm" data-act="open-connect">Connect / QR</button>
             <button class="ghost sm" data-act="check-update">Check updates</button>
             <button class="ghost sm" data-act="download-backup">SQLite backup</button>
           </div>
@@ -917,6 +954,7 @@
                 <button type="button" data-state-filter="huddles" data-val="finished" aria-pressed="false">Finished</button>
               </div>
               <input class="search" id="huddleFilter" data-filter="huddles" placeholder="Filter huddles…" autocomplete="off" />
+              <button class="sm" data-act="open-create" data-kind="huddle">+ New Huddle</button>
             </div>
           </div>
           <div class="once hidden" id="huddleOnce" role="status"></div>
@@ -944,6 +982,7 @@
             <div class="row">
               <label class="toggle"><input type="checkbox" id="showDeletedPlanrooms" data-act="rerender" /><span class="track"></span>Show deleted</label>
               <input class="search" id="planroomFilter" data-filter="planrooms" placeholder="Filter by title, ID, or host…" autocomplete="off" />
+              <button class="sm" data-act="open-create" data-kind="planroom">+ New Plan Room</button>
             </div>
           </div>
           <div class="once hidden" id="planroomOnce" role="status"></div>
@@ -961,6 +1000,7 @@
             <div class="row">
               <label class="toggle"><input type="checkbox" id="showDeletedDraftSpaces" data-act="rerender" /><span class="track"></span>Show deleted</label>
               <input class="search" id="draftSpaceFilter" data-filter="draftspaces" placeholder="Filter by title, ID, or host…" autocomplete="off" />
+              <button class="sm" data-act="open-create" data-kind="draftspace">+ New Draft Space</button>
             </div>
           </div>
           <p class="lede muted">Shared Draft CAD spaces, drawing branches, VCOMPACT checkpoints, and content-addressed asset blobs.</p>
@@ -1204,6 +1244,82 @@
           <p class="muted" id="auditEmpty">No audit events recorded yet.</p>
           <p class="msg" id="auditMsg" role="status"></p>
         </div>
+
+        <div class="card" id="backupsCard">
+          <div class="card-head">
+            <h2>Stored SQLite Backups <span class="count" id="backupsCount"></span></h2>
+            <button class="ghost sm" id="createBackupBtn" data-act="create-backup">Create backup now</button>
+          </div>
+          <div class="tablewrap"><table>
+            <thead><tr><th>Backup File</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+            <tbody id="backupsBody"></tbody>
+          </table></div>
+          <p class="muted" id="backupsEmpty">No stored backups in data/backups yet.</p>
+          <p class="msg" id="backupsListMsg" role="status"></p>
+        </div>
+
+        <div class="card" id="logsCard">
+          <div class="card-head">
+            <h2>Live Server Logs <span class="pill" id="sseStatusPill">Polling</span></h2>
+            <div class="seg" role="group" aria-label="Filter log level">
+              <button type="button" data-log-level="all" aria-pressed="true">All</button>
+              <button type="button" data-log-level="info" aria-pressed="false">Info</button>
+              <button type="button" data-log-level="warn" aria-pressed="false">Warn</button>
+              <button type="button" data-log-level="error" aria-pressed="false">Error</button>
+            </div>
+          </div>
+          <div class="log-stream" id="logsStream"><span class="muted">Loading server logs…</span></div>
+          <p class="msg" id="logsMsg" role="status"></p>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section class="tabpanel hidden" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
+        <div class="panel-head">
+          <div>
+            <h2>Server Settings</h2>
+            <p class="panel-sub" id="settingsFileLabel">Edit allowlisted <code>server.env</code> options safely from the browser.</p>
+          </div>
+          <button class="sm" id="saveSettingsBtn" data-act="save-settings">Save settings</button>
+        </div>
+
+        <div class="notice hidden" id="settingsReadOnlyNotice">
+          <h3>Read-only configuration</h3>
+          <p class="muted">This server was started from source without a writable <code>server.env</code>. Set <code>AMED_ENV_FILE=/path/to/server.env</code> (or run the standalone ZIP / Docker image) to enable editing from <code>/admin</code>.</p>
+        </div>
+
+        <div class="card" id="settingsCard">
+          <h2>General, Storage &amp; Discovery</h2>
+          <div class="form-grid">
+            <div class="field"><label for="setPublicUrl">AMED_PUBLIC_URL</label><input id="setPublicUrl" placeholder="https://collab.firm.example" /></div>
+            <div class="field"><label for="setBlobDir">AMED_BLOB_DIR (external disk blob path)</label><input id="setBlobDir" placeholder="/data/blobs" /></div>
+            <div class="field"><label for="setMdns">AMED_MDNS (LAN discovery)</label><select id="setMdns"><option value="">Off</option><option value="1">Enabled (_amalgative._tcp.local)</option></select></div>
+            <div class="field"><label for="setStorageWarn">AMED_STORAGE_WARN_MB (0 = disabled)</label><input id="setStorageWarn" type="number" min="0" placeholder="0" /></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Web PKI Relay, Identity &amp; Backups</h2>
+          <div class="form-grid">
+            <div class="field"><label for="setPkiRelay">AMED_PKI_RELAY</label><select id="setPkiRelay"><option value="">Disabled</option><option value="1">Enabled (/pki)</option></select></div>
+            <div class="field"><label for="setPkiOrigin">AMED_PKI_RELAY_ORIGIN</label><input id="setPkiOrigin" placeholder="*" /></div>
+            <div class="field"><label for="setAuthMode">AMED_AUTH_MODE</label><select id="setAuthMode"><option value="off">off (join code)</option><option value="optional">optional</option><option value="required">required</option></select></div>
+            <div class="field"><label for="setAuthEmail">AMED_AUTH_EMAIL</label><select id="setAuthEmail"><option value="">Disabled</option><option value="1">Enabled (SMTP OTP)</option></select></div>
+            <div class="field"><label for="setAllowedDomains">AMED_AUTH_ALLOWED_DOMAINS</label><input id="setAllowedDomains" placeholder="firm.example, partner.example" /></div>
+            <div class="field"><label for="setAllowlistOnly">AMED_ALLOWLIST_ONLY</label><select id="setAllowlistOnly"><option value="">Open (code)</option><option value="1">Invite-only allowlist</option></select></div>
+            <div class="field"><label for="setBackupHours">AMED_BACKUP_INTERVAL_HOURS</label><input id="setBackupHours" type="number" min="0" placeholder="0" /></div>
+            <div class="field"><label for="setBackupKeep">AMED_BACKUP_KEEP</label><input id="setBackupKeep" type="number" min="1" placeholder="7" /></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Mail Settings</h2>
+          <div class="form-grid">
+            <div class="field"><label for="setMailFrom">AMED_MAIL_FROM</label><input id="setMailFrom" placeholder='"Amalgative Server" &lt;huddle@firm.example&gt;' /></div>
+            <div class="field"><label for="setSmtpUrl">AMED_SMTP_URL <span class="muted" id="smtpSetFlag">(write-only)</span></label><input id="setSmtpUrl" type="password" placeholder="Leave blank to keep existing" autocomplete="new-password" /></div>
+          </div>
+          <p class="msg" id="settingsMsg" role="status"></p>
+        </div>
       </section>
     </div>
 
@@ -1261,6 +1377,32 @@
   </div>
 </dialog>
 
+<dialog id="createDlg" aria-labelledby="createDlgTitle">
+  <h3 id="createDlgTitle">Create Workspace</h3>
+  <div class="form-grid" style="grid-template-columns:1fr;margin-top:8px">
+    <div class="field"><label for="crTitle">Title</label><input id="crTitle" placeholder="Canal Branch Library — Permit Set" /></div>
+    <div class="field"><label for="crIdentity">Host identity / email</label><input id="crIdentity" placeholder="lead@firm.example" /></div>
+    <div class="field"><label for="crMode">Access mode</label><select id="crMode"><option value="open">Open (join code)</option><option value="invite">Invite only</option></select></div>
+    <div class="field"><label for="crRole">Default role for join-code guests</label><select id="crRole"><option value="markup">markup / edit</option><option value="view">view only</option></select></div>
+  </div>
+  <p class="msg" id="createDlgMsg" role="status"></p>
+  <div class="row">
+    <button class="ghost" id="createDlgCancel">Cancel</button>
+    <button id="createDlgOk">Create</button>
+  </div>
+</dialog>
+
+<dialog id="connectDlg" aria-labelledby="connectDlgTitle">
+  <h3 id="connectDlgTitle">Connect Amalgative Apps</h3>
+  <div class="qr-grid" style="margin-top:10px">
+    <div class="qr-box" id="connectQrBox" aria-label="Server URL QR code"></div>
+    <div class="qr-meta" id="connectMetaBody"></div>
+  </div>
+  <div class="row">
+    <button class="ghost" id="connectDlgClose">Close</button>
+  </div>
+</dialog>
+
 <script>
   const $ = (id) => document.getElementById(id);
   let token = sessionStorage.getItem("amed-admin-token") || "";
@@ -1269,7 +1411,10 @@
   let lastMail = null;
   let autoRefresh = true;
   let huddleStateFilter = "all";
+  let logLevelFilter = "all";
   let inspectorSelection = null;
+  let sseCtrl = null;
+  let createKind = "huddle";
   const rendered = {};
   const lists = {
     huddles: [],
@@ -1283,6 +1428,9 @@
     authConfig: null,
     webhooks: [],
     audit: [],
+    backups: [],
+    logs: [],
+    settings: null,
     permissions: null,
   };
 
@@ -1302,6 +1450,7 @@
 
   function disconnect() {
     token = "";
+    if (sseCtrl) { sseCtrl.abort(); sseCtrl = null; }
     sessionStorage.removeItem("amed-admin-token");
     $("tokenInput").value = "";
     $("statusDot").classList.remove("ok");
@@ -1411,7 +1560,8 @@
     $("autoRefreshBtn").classList.remove("hidden");
     $("inspectorToggleBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
+    if (!sseCtrl) startSse();
 
     renderStatusBar(s);
     renderRoomsAndMembers(s);
@@ -1457,8 +1607,12 @@
     $("blobModePill").className = "pill " + (st.blobDir ? "ok" : "");
 
     const dirInfo = st.blobDir
-      ? `External <code>AMED_BLOB_DIR</code>: <code>${esc(st.blobDir)}</code> (${bs.externalCount || 0} external blob${bs.externalCount === 1 ? "" : "s"})`
-      : `All ${bs.inlineCount || 0} blob${bs.inlineCount === 1 ? "" : "s"} currently stored inline in <code>rooms.db</code>. Set <code>AMED_BLOB_DIR</code> and run <code>npm run doctor -- offload-blobs</code> for large repositories.`;
+      ? `External <code>AMED_BLOB_DIR</code>: <code>${esc(st.blobDir)}</code> (${bs.externalCount || 0} external blob${bs.externalCount === 1 ? "" : "s"}${bs.inlineCount ? `, ${bs.inlineCount} inline waiting offload` : ""})`
+      : `All ${bs.inlineCount || 0} blob${bs.inlineCount === 1 ? "" : "s"} currently stored inline in <code>rooms.db</code>. Set <code>AMED_BLOB_DIR</code> to offload large repositories onto disk.`;
+
+    const offloadBtn = st.blobDir && (bs.inlineCount || 0) > 0
+      ? `<div style="margin-top:8px"><button class="ghost sm" data-act="offload-blobs">Offload ${bs.inlineCount} inline blob${bs.inlineCount === 1 ? "" : "s"} to disk</button></div>`
+      : "";
 
     $("storageBreakdownBody").innerHTML = `
       <div class="row" style="justify-content:space-between;font-size:12px">
@@ -1474,6 +1628,7 @@
         <span><span class="swatch" style="background:var(--ok)"></span>External Blobs: <b>${esc(fmtBytes(blobs))}</b></span>
       </div>
       <p class="muted" style="margin:8px 0 0;font-size:11px">${dirInfo}</p>
+      ${offloadBtn}
     `;
   }
 
@@ -2553,6 +2708,391 @@
     say("auditMsg", `Exported ${lists.audit.length} audit entries.`, "ok");
   }
 
+  async function offloadBlobs(btn) {
+    const yes = await confirmStep({
+      title: "Offload inline SQLite blobs to AMED_BLOB_DIR?",
+      body: `<p>Moves legacy inline PDFs and assets from <code>rooms.db</code> into <code>AMED_BLOB_DIR</code> cleanly and runs SQLite cleanup.</p>`,
+      ok: "Offload blobs now",
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/blobs/offload", { method: "POST" });
+    btn.disabled = false;
+    if (!r.ok) {
+      $("backupMsg").textContent = refusal(r, "offloading blobs");
+      $("backupMsg").className = "msg err";
+      return;
+    }
+    say("backupMsg", `Offloaded ${r.body.migratedCount} blob(s) (${fmtBytes(r.body.migratedBytes)}).`, "ok");
+    refresh();
+  }
+
+  async function loadBackups() {
+    const r = await call("/admin/backups");
+    if (!r.ok) return say("backupsListMsg", refusal(r, "loading stored backups"), "err");
+    lists.backups = Array.isArray(r.body && r.body.backups) ? r.body.backups : [];
+    renderBackups();
+  }
+
+  function renderBackups() {
+    renderIf("backups", lists.backups, () => {
+      $("backupsCount").textContent = lists.backups.length ? `(${lists.backups.length})` : "";
+      $("backupsEmpty").style.display = lists.backups.length ? "none" : "block";
+      $("backupsBody").innerHTML = lists.backups.map((b) => `
+        <tr>
+          <td><code>${esc(b.file)}</code></td>
+          <td class="muted">${esc(fmtBytes(b.bytes))}</td>
+          <td>${when(b.modifiedAt)}</td>
+          <td class="actions">
+            <button class="ghost" data-act="dl-backup-file" data-id="${esc(b.file)}">Download</button>
+            <button class="danger" data-act="del-backup-file" data-id="${esc(b.file)}">Delete</button>
+          </td>
+        </tr>`).join("");
+    });
+  }
+
+  async function createBackupNow(btn) {
+    btn.disabled = true;
+    const r = await call("/admin/backups/create", { method: "POST" });
+    btn.disabled = false;
+    if (!r.ok) return say("backupsListMsg", refusal(r, "creating backup"), "err");
+    say("backupsListMsg", `Created ${r.body.file} (${fmtBytes(r.body.bytes)}).`, "ok");
+    loadBackups();
+    if (lastState) refresh();
+  }
+
+  async function downloadBackupFile(btn, file) {
+    btn.disabled = true;
+    try {
+      const res = await api("/admin/backups/download" + "?file=" + encodeURIComponent(file));
+      if (!res.ok) {
+        let body = null;
+        try { body = await res.json(); } catch { /* ignore */ }
+        return say("backupsListMsg", refusal({ status: res.status, body }, "downloading backup"), "err");
+      }
+      const blob = await res.blob();
+      triggerDownload(blob, file, "application/x-sqlite3");
+      say("backupsListMsg", `Downloaded ${file}.`, "ok");
+    } catch {
+      say("backupsListMsg", refusal({ status: 0, body: null }, "downloading backup"), "err");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function deleteBackupFile(btn, file) {
+    const yes = await confirmStep({
+      title: `Delete backup ${file}?`,
+      body: `<p>Removes this SQLite backup file from disk permanently.</p>`,
+      ok: "Delete backup", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/backups/delete", { method: "POST", body: JSON.stringify({ file }) });
+    btn.disabled = false;
+    if (!r.ok) return say("backupsListMsg", refusal(r, "deleting backup"), "err");
+    say("backupsListMsg", `Deleted ${file}.`, "ok");
+    loadBackups();
+  }
+
+  async function loadLogs() {
+    const r = await call("/admin/logs");
+    if (!r.ok) return say("logsMsg", refusal(r, "loading server logs"), "err");
+    lists.logs = Array.isArray(r.body && r.body.entries) ? r.body.entries : [];
+    renderLogs();
+  }
+
+  function renderLogs() {
+    const shown = lists.logs.filter((l) => logLevelFilter === "all" || l.level === logLevelFilter);
+    renderIf("logs", [shown], () => {
+      $("logsStream").innerHTML = shown.length
+        ? shown.map((l) => `<div class="log-line">
+            <span class="log-time">${esc(new Date(l.at).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }))}</span>
+            <span class="log-lvl ${esc(l.level)}">${esc(l.level)}</span>
+            <span>[${esc(l.scope)}] ${esc(l.message)}</span>
+          </div>`).join("")
+        : `<span class="muted">No log lines match this filter.</span>`;
+    });
+  }
+
+  function startSse() {
+    if (!token || sseCtrl) return;
+    const ctrl = new AbortController();
+    sseCtrl = ctrl;
+    const pill = $("sseStatusPill");
+    const run = async () => {
+      try {
+        const res = await fetch("/admin/events", { headers: { authorization: "Bearer " + token }, signal: ctrl.signal });
+        if (!res.ok || !res.body) {
+          pill.textContent = "Polling";
+          pill.className = "pill";
+          return;
+        }
+        pill.textContent = "SSE Live";
+        pill.className = "pill ok";
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+          for (const frame of frames) {
+            if (!frame.trim() || frame.startsWith(":")) continue;
+            let evType = "message";
+            let dataStr = "";
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) evType = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+            }
+            if (!dataStr) continue;
+            try {
+              const payload = JSON.parse(dataStr);
+              if (evType === "log" && payload && payload.message) {
+                lists.logs = [payload, ...lists.logs].slice(0, 150);
+                renderLogs();
+              } else if (evType === "audit") {
+                loadAudit();
+              } else if (evType === "rooms" && lastState) {
+                refresh();
+              }
+            } catch { /* ignore malformed frame */ }
+          }
+        }
+      } catch {
+        /* aborted or closed */
+      } finally {
+        if (sseCtrl === ctrl) sseCtrl = null;
+        if (pill) { pill.textContent = "Polling"; pill.className = "pill"; }
+      }
+    };
+    void run();
+  }
+
+  async function loadSettings() {
+    const r = await call("/admin/settings");
+    if (!r.ok) return;
+    lists.settings = r.body;
+    renderSettings();
+  }
+
+  function renderSettings() {
+    const s = lists.settings;
+    if (!s) return;
+    renderIf("settings", s, () => {
+      $("settingsReadOnlyNotice").classList.toggle("hidden", !!s.writable);
+      $("saveSettingsBtn").disabled = !s.writable;
+      $("settingsFileLabel").innerHTML = s.settingsFile
+        ? `Editing <code>${esc(s.settingsFile)}</code> (mode <code>0600</code>). Restart the server after saving to apply changes.`
+        : `Read-only source checkout (set <code>AMED_ENV_FILE</code> or run packaged build to enable editing).`;
+      const v = s.values || {};
+      $("setPublicUrl").value = v.AMED_PUBLIC_URL || "";
+      $("setBlobDir").value = v.AMED_BLOB_DIR || "";
+      $("setMdns").value = v.AMED_MDNS === "1" ? "1" : "";
+      $("setStorageWarn").value = v.AMED_STORAGE_WARN_MB || "";
+      $("setPkiRelay").value = v.AMED_PKI_RELAY === "1" ? "1" : "";
+      $("setPkiOrigin").value = v.AMED_PKI_RELAY_ORIGIN || "*";
+      $("setAuthMode").value = v.AMED_AUTH_MODE || "off";
+      $("setAuthEmail").value = v.AMED_AUTH_EMAIL === "1" ? "1" : "";
+      $("setAllowedDomains").value = v.AMED_AUTH_ALLOWED_DOMAINS || "";
+      $("setAllowlistOnly").value = v.AMED_ALLOWLIST_ONLY === "1" ? "1" : "";
+      $("setBackupHours").value = v.AMED_BACKUP_INTERVAL_HOURS || "";
+      $("setBackupKeep").value = v.AMED_BACKUP_KEEP || "";
+      $("setMailFrom").value = v.AMED_MAIL_FROM || "";
+      $("setSmtpUrl").value = "";
+      $("smtpSetFlag").textContent = s.secretFlags && s.secretFlags.AMED_SMTP_URL ? "(configured — leave blank to keep)" : "(not set)";
+    });
+  }
+
+  async function saveSettings(btn) {
+    btn.disabled = true;
+    say("settingsMsg", "Saving settings…");
+    const values = {
+      AMED_PUBLIC_URL: $("setPublicUrl").value.trim(),
+      AMED_BLOB_DIR: $("setBlobDir").value.trim(),
+      AMED_MDNS: $("setMdns").value,
+      AMED_STORAGE_WARN_MB: $("setStorageWarn").value.trim(),
+      AMED_PKI_RELAY: $("setPkiRelay").value,
+      AMED_PKI_RELAY_ORIGIN: $("setPkiOrigin").value.trim() || "*",
+      AMED_AUTH_MODE: $("setAuthMode").value,
+      AMED_AUTH_EMAIL: $("setAuthEmail").value,
+      AMED_AUTH_ALLOWED_DOMAINS: $("setAllowedDomains").value.trim(),
+      AMED_ALLOWLIST_ONLY: $("setAllowlistOnly").value,
+      AMED_BACKUP_INTERVAL_HOURS: $("setBackupHours").value.trim(),
+      AMED_BACKUP_KEEP: $("setBackupKeep").value.trim(),
+      AMED_MAIL_FROM: $("setMailFrom").value.trim(),
+    };
+    const smtp = $("setSmtpUrl").value.trim();
+    if (smtp) values.AMED_SMTP_URL = smtp;
+    const r = await call("/admin/settings", { method: "PUT", body: JSON.stringify({ values }) });
+    btn.disabled = false;
+    if (!r.ok) return say("settingsMsg", refusal(r, "saving settings"), "err");
+    $("setSmtpUrl").value = "";
+    say("settingsMsg", `Saved ${r.body.updated.length} setting(s) cleanly. Restart Amalgative Server for changes to take effect.`, "ok");
+    loadSettings();
+  }
+
+  function openCreateDialog(kind) {
+    createKind = kind;
+    const labels = { huddle: "Create Redline Huddle", planroom: "Create Redline Plan Room", draftspace: "Create Draft CAD Space" };
+    $("createDlgTitle").textContent = labels[kind] || "Create Workspace";
+    $("crTitle").value = "";
+    $("crIdentity").value = "";
+    $("crMode").value = "open";
+    $("crRole").innerHTML = kind === "draftspace"
+      ? '<option value="edit">edit</option><option value="view">view</option>'
+      : '<option value="markup">markup</option><option value="view">view</option>';
+    say("createDlgMsg", "");
+    $("createDlg").showModal();
+    $("crTitle").focus();
+  }
+
+  async function submitCreateDialog() {
+    const title = $("crTitle").value.trim();
+    const identity = $("crIdentity").value.trim();
+    const mode = $("crMode").value;
+    const openRole = $("crRole").value;
+    if (!title || !identity) return say("createDlgMsg", "Title and host identity are required.", "err");
+    $("createDlgOk").disabled = true;
+    const endpoint = createKind === "planroom" ? "/planrooms" : createKind === "draftspace" ? "/draft-spaces" : "/huddles";
+    const r = await send(api(endpoint, { method: "POST", body: JSON.stringify({ title, identity, mode, openRole }) }));
+    $("createDlgOk").disabled = false;
+    if (!r.ok) return say("createDlgMsg", refusal(r, "creating workspace"), "err");
+    $("createDlg").close();
+    const onceId = KINDS[createKind].once;
+    const createdId = r.body.huddleId || r.body.planroomId || r.body.spaceId || "";
+    const joinInfo = `Join code: ${r.body.code}   |   Host key: ${r.body.hostKey}`;
+    showOnce(onceId, `Created “${esc(title)}” <code>${esc(createdId)}</code>`, joinInfo,
+      `<p><b>Shown once.</b> Share the <b>Join code</b> with participants and keep the <b>Host key</b> for the host only.</p>`);
+    KINDS[createKind].reload();
+  }
+
+  /* Minimal compact pure-JS Byte-mode QR Code SVG encoder (Versions 1–6 Level M, <= 106 bytes) */
+  function qrSvg(text) {
+    const dataBytes = [...new TextEncoder().encode(text)];
+    const SPECS = [
+      { v: 1, n: 21, total: 26, ec: 10, dataCap: 16, align: [] },
+      { v: 2, n: 25, total: 44, ec: 16, dataCap: 28, align: [6, 18] },
+      { v: 3, n: 29, total: 70, ec: 26, dataCap: 44, align: [6, 22] },
+      { v: 4, n: 33, total: 100, ec: 36, dataCap: 64, align: [6, 26] },
+      { v: 5, n: 37, total: 134, ec: 48, dataCap: 86, align: [6, 30] },
+      { v: 6, n: 41, total: 172, ec: 64, dataCap: 108, align: [6, 34] },
+    ];
+    const spec = SPECS.find((s) => dataBytes.length + 2 <= s.dataCap);
+    if (!spec) {
+      return '<div style="width:148px;height:148px;display:grid;place-items:center;color:#111;font-size:11px;text-align:center">URL too long for compact QR — use Copy buttons</div>';
+    }
+    const exp = new Uint8Array(512), log = new Uint8Array(256);
+    let x = 1;
+    for (let i = 0; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x & 256) x ^= 0x11d; }
+    for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+    const mul = (a, b) => (a === 0 || b === 0 ? 0 : exp[log[a] + log[b]]);
+    let gen = [1];
+    for (let i = 0; i < spec.ec; i++) {
+      const next = new Array(gen.length + 1).fill(0);
+      for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= mul(gen[j], exp[i]); }
+      gen = next;
+    }
+    const bits = [];
+    const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+    pushBits(4, 4); pushBits(dataBytes.length, 8);
+    for (const b of dataBytes) pushBits(b, 8);
+    for (let i = 0; i < 4 && bits.length < spec.dataCap * 8; i++) bits.push(0);
+    while (bits.length % 8) bits.push(0);
+    const codewords = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let byte = 0; for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+      codewords.push(byte);
+    }
+    const pads = [0xec, 0x11];
+    for (let i = 0; codewords.length < spec.dataCap; i++) codewords.push(pads[i & 1]);
+    const rem = new Array(spec.ec).fill(0);
+    for (const cw of codewords) {
+      const f = cw ^ rem.shift();
+      rem.push(0);
+      for (let j = 0; j < spec.ec; j++) rem[j] ^= mul(gen[j + 1], f);
+    }
+    const allBytes = [...codewords, ...rem];
+    const N = spec.n;
+    const mat = Array.from({ length: N }, () => new Int8Array(N).fill(-1));
+    const fixed = Array.from({ length: N }, () => new Uint8Array(N));
+    const setMod = (r, c, v, isFix) => {
+      if (r < 0 || c < 0 || r >= N || c >= N) return;
+      mat[r][c] = v ? 1 : 0;
+      if (isFix) fixed[r][c] = 1;
+    };
+    const drawFinder = (r0, c0) => {
+      for (let dr = -1; dr <= 7; dr++) for (let dc = -1; dc <= 7; dc++) {
+        const inside = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+        const dark = inside && (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+        setMod(r0 + dr, c0 + dc, dark, true);
+      }
+    };
+    drawFinder(0, 0); drawFinder(0, N - 7); drawFinder(N - 7, 0);
+    for (let i = 8; i < N - 8; i++) { setMod(6, i, (i & 1) === 0, true); setMod(i, 6, (i & 1) === 0, true); }
+    for (const r of spec.align) for (const c of spec.align) {
+      if (fixed[r][c]) continue;
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+        setMod(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1, true);
+      }
+    }
+    setMod(N - 8, 8, 1, true);
+    for (let i = 0; i < 9; i++) {
+      if (!fixed[8][i]) fixed[8][i] = 1;
+      if (!fixed[i][8]) fixed[i][8] = 1;
+    }
+    for (let i = 0; i < 8; i++) { fixed[8][N - 1 - i] = 1; fixed[N - 1 - i][8] = 1; }
+    let bi = 0;
+    const totalBits = allBytes.length * 8;
+    for (let right = N - 1; right > 0; right -= 2) {
+      if (right === 6) right--;
+      const up = (((N - 1 - right) >> 1) & 1) === 0;
+      for (let step = 0; step < N; step++) {
+        const r = up ? N - 1 - step : step;
+        for (const c of [right, right - 1]) {
+          if (fixed[r][c]) continue;
+          const bit = bi < totalBits ? (allBytes[bi >> 3] >> (7 - (bi & 7))) & 1 : 0;
+          mat[r][c] = bit ^ ((r + c) % 2 === 0 ? 1 : 0); // Mask 0
+          bi++;
+        }
+      }
+    }
+    // Level M (00) + Mask 0 (000) -> 0x5412 masked format bits = 101010000010010
+    const fmt = [1,0,1,0,1,0,0,0,0,0,1,0,0,1,0];
+    const p1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    const p2 = [[N-1,8],[N-2,8],[N-3,8],[N-4,8],[N-5,8],[N-6,8],[N-7,8],[8,N-8],[8,N-7],[8,N-6],[8,N-5],[8,N-4],[8,N-3],[8,N-2],[8,N-1]];
+    for (let i = 0; i < 15; i++) {
+      mat[p1[i][0]][p1[i][1]] = fmt[i];
+      mat[p2[i][0]][p2[i][1]] = fmt[i];
+    }
+    let rects = "";
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+      if (mat[r][c] === 1) rects += `<rect x="${c + 2}" y="${r + 2}" width="1" height="1"/>`;
+    }
+    return `<svg viewBox="0 0 ${N + 4} ${N + 4}" shape-rendering="crispEdges"><rect width="${N + 4}" height="${N + 4}" fill="#fff"/><g fill="#0f1013">${rects}</g></svg>`;
+  }
+
+  function openConnectDialog() {
+    const s = lastState;
+    if (!s) return;
+    const primaryUrl = primaryUrlOf(s).replace(/\/+$/, "");
+    const wsUrl = primaryUrl.replace(/^http/i, "ws");
+    const loginUrl = primaryUrl + "/login";
+    const pkiUrl = primaryUrl + ((s.pkiRelay && s.pkiRelay.path) || "/pki");
+    const mdnsOn = !!(s.mdns && s.mdns.enabled);
+    $("connectQrBox").innerHTML = qrSvg(primaryUrl);
+    $("connectMetaBody").innerHTML = `
+      <div><b>Primary URL</b><div class="row" style="margin-top:3px"><code>${esc(primaryUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(primaryUrl)}">Copy</button></div></div>
+      <div><b>WebSocket URL</b><div class="row" style="margin-top:3px"><code>${esc(wsUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(wsUrl)}">Copy</button></div></div>
+      <div><b>Sign-In Portal</b><div class="row" style="margin-top:3px"><code>${esc(loginUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(loginUrl)}">Copy</button></div></div>
+      ${s.pkiRelay && s.pkiRelay.enabled ? `<div><b>Redline Web PKI Relay</b><div class="row" style="margin-top:3px"><code>${esc(pkiUrl)}</code> <button class="ghost sm" data-act="copy-text" data-copy="${esc(pkiUrl)}">Copy</button></div></div>` : ""}
+      <div class="muted">LAN mDNS Discovery (<code>_amalgative._tcp.local</code>): <b>${mdnsOn ? "Active" : "Off (set AMED_MDNS=1)"}</b></div>
+    `;
+    $("connectDlg").showModal();
+  }
+
   async function checkUpdate(btn) {
     if (btn) btn.disabled = true;
     say("updateCheckMsg", "Checking latest release on GitHub…");
@@ -2718,6 +3258,16 @@
       return;
     }
 
+    const logBtn = e.target.closest("[data-log-level]");
+    if (logBtn) {
+      logLevelFilter = logBtn.dataset.logLevel || "all";
+      for (const b of document.querySelectorAll("[data-log-level]")) {
+        b.setAttribute("aria-pressed", b === logBtn ? "true" : "false");
+      }
+      renderLogs();
+      return;
+    }
+
     const tab = e.target.closest("[data-tab]");
     if (tab) return void switchTab(tab.dataset.tab);
     const jump = e.target.closest("[data-jump]");
@@ -2765,6 +3315,13 @@
         case "check-update": return void checkUpdate(btn);
         case "download-diagnostics": return void downloadDiagnostics(btn);
         case "download-backup": return void downloadBackup(btn);
+        case "create-backup": return void createBackupNow(btn);
+        case "dl-backup-file": return void downloadBackupFile(btn, id);
+        case "del-backup-file": return void deleteBackupFile(btn, id);
+        case "offload-blobs": return void offloadBlobs(btn);
+        case "save-settings": return void saveSettings(btn);
+        case "open-create": return void openCreateDialog(btn.dataset.kind || "huddle");
+        case "open-connect": return void openConnectDialog();
         case "mail-test": return void mailTest(btn);
         case "copy-once": return void copyOnce(btn.closest(".once"), btn);
         case "close-once": return void closeOnce(btn.closest(".once"));
@@ -2843,6 +3400,9 @@
   $("hostIdentity").addEventListener("keydown", (e) => { if (e.key === "Enter") issueHost($("issueHostBtn")); });
   $("ownerTokenLabel").addEventListener("keydown", (e) => { if (e.key === "Enter") issueOwnerToken($("issueOwnerTokenBtn")); });
   $("mailTo").addEventListener("keydown", (e) => { if (e.key === "Enter") mailTest($("mailTestBtn")); });
+  $("createDlgCancel").addEventListener("click", () => $("createDlg").close());
+  $("createDlgOk").addEventListener("click", () => void submitCreateDialog());
+  $("connectDlgClose").addEventListener("click", () => $("connectDlg").close());
 
   function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 

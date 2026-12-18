@@ -17,6 +17,7 @@ import { SERVER_VERSION } from "../build.ts";
 import type { SelfHostedConfig } from "../config.ts";
 import type { DraftSpaceService } from "../draftSpaces.ts";
 import type { HuddleService } from "../huddles.ts";
+import type { AdminEventBus, LogBuffer } from "../liveEvents.ts";
 import type { Mailer } from "../mail.ts";
 import type { PlanroomService } from "../planrooms.ts";
 import type { WebhookService } from "../webhooks.ts";
@@ -54,6 +55,8 @@ export interface HttpCtx {
   pkiRelayHandler: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>) | null;
   extraCapabilities?: Record<string, unknown>;
   handleExtraHttp?: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean) | null;
+  logBuffer?: LogBuffer;
+  adminEvents?: AdminEventBus;
 }
 
 export const HTML_SECURITY_HEADERS: Record<string, string> = {

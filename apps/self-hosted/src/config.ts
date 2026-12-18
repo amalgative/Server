@@ -96,6 +96,10 @@ export interface SelfHostedConfig {
   auditRetentionDays?: number;
   /** `AMED_BLOB_DIR` — optional external directory for PDF, markup-set, and Draft asset blobs (keeps `rooms.db` small). */
   blobDir?: string;
+  /** `AMED_MDNS=1` — advertise `_amalgative._tcp.local` on the local LAN via multicast DNS. */
+  mdns?: boolean;
+  /** Writable `server.env` path when running packaged or with `AMED_ENV_FILE`. */
+  settingsFile?: string;
 }
 
 function num(v: string | undefined, dflt: number): number {
@@ -157,5 +161,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     storageWarnMb: num(env.AMED_STORAGE_WARN_MB, 0),
     auditRetentionDays: num(env.AMED_AUDIT_RETENTION_DAYS, 90),
     blobDir: (env.AMED_BLOB_DIR ?? "").trim() || undefined,
+    mdns: env.AMED_MDNS === "1",
+    settingsFile: (env.AMED_ENV_FILE ?? "").trim() || undefined,
   };
 }

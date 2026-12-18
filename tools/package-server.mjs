@@ -114,6 +114,21 @@ export async function bundleServer(dir, { released, layout, minify = true }) {
   if (!text.includes(`"${released}"`)) throw new Error(`bundle does not contain its release date ${released}`);
   writeFileSync(join(dir, "admin.html"), readFileSync(join(APP, "src/admin.html")));
   writeFileSync(join(dir, "server.env.example"), readFileSync(join(ASSETS, "server.env.example")));
+
+  await esbuild({
+    entryPoints: [join(ROOT, "tools/doctor.mjs")],
+    outfile: join(dir, "doctor.mjs"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    minify,
+    keepNames: minify,
+    logLevel: "warning",
+    legalComments: "eof",
+    external: ["bufferutil", "utf-8-validate"],
+    banner: { js: 'import { createRequire as __amedCreateRequire } from "node:module";\nconst require = __amedCreateRequire(import.meta.url);' },
+  });
   const pkgs = new Set();
   for (const input of Object.keys(result.metafile.inputs)) {
     const m = /node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input);
@@ -299,6 +314,7 @@ async function main() {
   const b = await bundleServer(stage, { released: a.released, layout: "zip", minify: a.minify });
   const common = {
     "server.mjs": readFileSync(join(stage, "server.mjs")),
+    "doctor.mjs": readFileSync(join(stage, "doctor.mjs")),
     "admin.html": readFileSync(join(stage, "admin.html")),
     "server.env.example": readFileSync(join(stage, "server.env.example")),
     "README.txt": readFileSync(join(ASSETS, "README.txt")),
@@ -319,8 +335,13 @@ async function main() {
     for (const [n, data] of Object.entries(common)) entries.push({ name: `${top}/${n}`, data });
     /* ⚠ CRLF forced here: git may check start.cmd out with LF (core.autocrlf), and
        cmd.exe misreads some LF-only batch files. */
-    if (windows) entries.push({ name: `${top}/start.cmd`, data: Buffer.from(readFileSync(join(ASSETS, "start.cmd"), "utf8").replace(/\r?\n/g, "\r\n")) });
-    else entries.push({ name: `${top}/start.sh`, data: readFileSync(join(ASSETS, "start.sh")), mode: 0o755 });
+    if (windows) {
+      entries.push({ name: `${top}/start.cmd`, data: Buffer.from(readFileSync(join(ASSETS, "start.cmd"), "utf8").replace(/\r?\n/g, "\r\n")) });
+      entries.push({ name: `${top}/doctor.cmd`, data: Buffer.from(readFileSync(join(ASSETS, "doctor.cmd"), "utf8").replace(/\r?\n/g, "\r\n")) });
+    } else {
+      entries.push({ name: `${top}/start.sh`, data: readFileSync(join(ASSETS, "start.sh")), mode: 0o755 });
+      entries.push({ name: `${top}/doctor.sh`, data: readFileSync(join(ASSETS, "doctor.sh")), mode: 0o755 });
+    }
     const zipName = `${top}.zip`;
     writeZip(join(a.out, zipName), entries, a.released);
     const buf = readFileSync(join(a.out, zipName));

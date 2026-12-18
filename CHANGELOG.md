@@ -2,6 +2,15 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.9
+
+### Added
+- **One-line OS installers & bundled `doctor` CLI:** Added `infra/install/install.sh` (Linux/macOS with optional `--service` for `systemd --user` / `launchd` and `amalgative-server` CLI wrapper) and `infra/install/install.ps1` (Windows PowerShell with SHA-256 checksum verification, backup-before-upgrade, and `server.env`/`data/` preservation). Standalone release ZIPs and Docker images now bundle compiled `doctor.mjs` with `doctor.sh` / `doctor.cmd` wrappers.
+- **Turnkey Auto-HTTPS Docker Compose:** Added `apps/self-hosted/docker-compose.https.yml` pairing `ghcr.io/amalgative/server:latest` with Caddy automatic Let's Encrypt TLS (`AMED_BLOB_DIR`, `AMED_PKI_RELAY=1`, and scheduled backups pre-wired).
+- **Backup Manager, One-Click Blob Offload & Live Logs/SSE (`/admin`):** Added `GET /admin/backups`, `POST /admin/backups/create`, `GET /admin/backups/download`, `POST /admin/backups/delete`, `POST /admin/blobs/offload`, `GET /admin/logs`, and authenticated SSE `GET /admin/events` to stream live server logs, audit events, and room updates directly in `/admin`.
+- **In-Browser Settings Editor & Provisioning:** Added `GET`/`PUT /admin/settings` (`Settings` tab in `/admin`) for allowlisted `server.env` configuration (`0600` atomic write, write-only secrets, newline-injection protection) alongside **+ New Huddle**, **+ New Plan Room**, and **+ New Draft Space** provisioning dialogs in `/admin`.
+- **LAN mDNS Discovery & Connect / QR Modal:** Added optional `AMED_MDNS=1` multicast DNS responder (`_amalgative._tcp.local`) and a **Connect / QR** dialog in `/admin` with an inline SVG QR code and copyable HTTP/WS/PKI/Login URLs.
+
 ## 0.2.8
 
 ### Changed & Added

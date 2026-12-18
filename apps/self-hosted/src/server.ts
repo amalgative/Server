@@ -47,7 +47,9 @@ import { createWebhookService, type ServerDomainEventListener } from "./webhooks
 import { formatPrometheusMetrics, logLine, runScheduledBackup } from "./ops.ts";
 import { resolveBootLicense, LicenseError, BUILD_POLICY, betaStatusLine } from "./license.ts";
 import { PACKAGED } from "./build.ts";
-import { prepareLaunch, launchBanner, type LaunchPlan } from "./firstRun.ts";
+import { lanAddresses, prepareLaunch, launchBanner, type LaunchPlan } from "./firstRun.ts";
+import { AdminEventBus, LogBuffer } from "./liveEvents.ts";
+import { startMdnsResponder, type MdnsHandle } from "./mdns.ts";
 import { createPkiRelayHandler, matchPkiRoute } from "./pkiRelay.ts";
 import {
   dirBytes,
@@ -98,15 +100,22 @@ export async function startSelfHostedServer(
   extensions?: SelfHostedExtensions,
 ): Promise<ServerHandle> {
   const logFmt = config.logFormat ?? "text";
+  const logBuffer = new LogBuffer();
+  const adminEvents = new AdminEventBus();
+  const emitLog = (level: "info" | "warn" | "error", scope: string, message: string): void => {
+    logLine(logFmt, level, scope, message);
+    const entry = logBuffer.push(level, scope, message);
+    adminEvents.publish("log", entry);
+  };
   const entitlement = resolveBootLicense(config);
-  logLine(logFmt, "info", NAME, `${VERSION} (Apache-2.0 open source)`);
+  emitLog("info", NAME, `${VERSION} (Apache-2.0 open source)`);
   const beta = betaStatusLine(BUILD_POLICY);
-  if (beta) logLine(logFmt, "info", NAME, beta.line);
+  if (beta) emitLog("info", NAME, beta.line);
 
   /* Huddle email (§A9.1). Bad settings fail boot rather than silently turning mail off. */
   const mailSettings = parseMailSettings({ smtpUrl: config.smtpUrl, mailFrom: config.mailFrom, publicUrl: config.publicUrl });
   if (!mailSettings.ok) throw new Error(`email settings are invalid:\n  - ${mailSettings.errors.join("\n  - ")}`);
-  logLine(logFmt, "info", NAME, mailStatusLine(mailSettings.config));
+  emitLog("info", NAME, mailStatusLine(mailSettings.config));
   const mailer = createMailer(mailSettings.config);
   const mailStatus = mailStatusLine(mailSettings.config);
 
@@ -115,8 +124,15 @@ export async function startSelfHostedServer(
     join(config.dataDir, "rooms.db"),
     config.blobDir ? { blobDir: config.blobDir } : undefined,
   );
-  logLine(logFmt, "info", NAME, `blob storage: ${config.blobDir ? `external (${config.blobDir})` : "sqlite (rooms.db)"}`);
-  const webhooks = createWebhookService({ store, dev: config.dev, onEvent: extensions?.onServerEvent });
+  emitLog("info", NAME, `blob storage: ${config.blobDir ? `external (${config.blobDir})` : "sqlite (rooms.db)"}`);
+  const webhooks = createWebhookService({
+    store,
+    dev: config.dev,
+    onEvent: (ev) => {
+      adminEvents.publish("audit", ev);
+      extensions?.onServerEvent?.(ev);
+    },
+  });
   const metrics = { httpRequestsTotal: 0 };
   const manager = new RoomManager(store, {
     ...DEFAULT_MANAGER_CONFIG,
@@ -294,7 +310,7 @@ export async function startSelfHostedServer(
     limiter: authLimiter,
     claimsMapper: extensions?.claimsMapper,
   });
-  logLine(logFmt, "info", NAME, `auth: ${auth.statusLine()}`);
+  emitLog("info", NAME, `auth: ${auth.statusLine()}`);
   const handler = (req: IncomingMessage, res: ServerResponse) =>
     handleHttp(req, res, {
       manager,
@@ -322,6 +338,8 @@ export async function startSelfHostedServer(
       pkiRelayHandler,
       extraCapabilities: extensions?.extraCapabilities,
       handleExtraHttp: extensions?.handleExtraHttp ?? null,
+      logBuffer,
+      adminEvents,
     });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
@@ -337,7 +355,10 @@ export async function startSelfHostedServer(
           ? draftSpaces.writeGate(room, kind)
           : huddles.writeGate(room, kind, context),
     writeGateNow: (room, kind) => huddles.writeGateNow(room, kind),
-    onJoin: (room, peer, context) => (planroomIdOfRoom(room) ? planrooms.onJoin(room, peer, context) : huddles.onJoin(room, peer, context)),
+    onJoin: (room, peer, context) => {
+      adminEvents.publish("rooms", { room, clientId: peer.clientId });
+      return planroomIdOfRoom(room) ? planrooms.onJoin(room, peer, context) : huddles.onJoin(room, peer, context);
+    },
     onActivity: (room, clientId, kind, context) => {
       if (!planroomIdOfRoom(room)) huddles.onActivity(room, clientId, kind, context);
     },
@@ -350,7 +371,21 @@ export async function startSelfHostedServer(
   runtime.port = port;
   const scheme = useTls ? "wss" : "ws";
   const url = `${scheme}://${config.host}:${port}`;
-  logLine(logFmt, "info", NAME, `listening on ${url}  (${useTls ? "https" : "http"}://${config.host}:${port}/health)`);
+  emitLog("info", NAME, `listening on ${url}  (${useTls ? "https" : "http"}://${config.host}:${port}/health)`);
+
+  let mdnsHandle: MdnsHandle | null = null;
+  if (config.mdns) {
+    mdnsHandle = await startMdnsResponder({
+      port,
+      ipv4s: lanAddresses(),
+      version: VERSION,
+      tls: useTls,
+      pkiRelay: !!config.pkiRelay,
+      workspaceId: config.workspaceId,
+      onWarn: (msg) => emitLog("warn", NAME, msg),
+    });
+    if (mdnsHandle) emitLog("info", NAME, `mDNS discovery enabled (_amalgative._tcp.local -> :${port})`);
+  }
 
   return {
     url,
@@ -358,6 +393,8 @@ export async function startSelfHostedServer(
     manager,
     createRoomCode,
     async close() {
+      adminEvents.close();
+      if (mdnsHandle) await mdnsHandle.close();
       huddles.shutdown();
       planrooms.shutdown();
       webhooks.shutdown();
@@ -724,6 +761,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       license: "Apache-2.0",
       adminConfigured: !!ctx.config.adminToken,
       pkiRelay: { enabled: !!ctx.config.pkiRelay },
+      mdns: { enabled: !!ctx.config.mdns },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
       ...(ctx.extraCapabilities ? { capabilities: ctx.extraCapabilities } : {}),
@@ -880,6 +918,9 @@ async function runFromCommandLine(): Promise<void> {
       plan = prepareLaunch({ build: PACKAGED, bundleDir: dirname(fileURLToPath(import.meta.url)), env: process.env });
     }
     const config = loadConfig(plan ? plan.env : process.env);
+    if (plan && !config.settingsFile) {
+      config.settingsFile = plan.settingsFile;
+    }
     const handle = await startSelfHostedServer(config);
     if (plan && PACKAGED) {
       console.log(

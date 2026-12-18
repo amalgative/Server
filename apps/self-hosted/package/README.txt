@@ -1,9 +1,9 @@
 Amalgative Server
 =================
 
-Open-source collaboration server for Amalgative Redline Huddles, Plan Room, and
-live markup rooms (Apache-2.0). Run it on one machine on your network; everyone
-else connects Amalgative Redline to it. No license key or cloud account needed.
+Open-source collaboration server for Amalgative Redline, Amalgative Draft, and
+Amalgative Sequence (Apache-2.0). Run it on one machine on your network; everyone
+else connects their Amalgative apps to it. No license key or cloud account needed.
 
 START IT
 
@@ -14,21 +14,35 @@ START IT
   Linux:    ./start.sh
 
   The first start creates server.env (your settings) and prints:
-    - the address to enter in Redline's Start Huddle / Join Huddle dialog,
-    - the admin console address,
-    - the host code, which lets people create Huddles,
+    - the address to enter in Redline, Draft, or Sequence,
+    - the admin console address (/admin),
+    - the host code, which lets people create Huddles, Plan Rooms, & Draft Spaces,
     - the admin token, ONCE. It is saved in server.env if you lose it.
 
   Stop it with Ctrl+C. Everything is kept in the data folder beside this file.
 
+MAINTENANCE & BACKUPS (doctor)
+
+  Windows:  doctor.cmd check
+            doctor.cmd backup data\backups\manual.sqlite
+            doctor.cmd restore data\backups\manual.sqlite
+            doctor.cmd offload-blobs data\blobs
+  macOS /
+  Linux:    ./doctor.sh check
+            ./doctor.sh backup data/backups/manual.sqlite
+            ./doctor.sh restore data/backups/manual.sqlite
+            ./doctor.sh offload-blobs data/blobs
+
 SETTINGS
 
-  Edit server.env and restart. server.env.example documents every setting.
+  Edit server.env (or adjust allowed settings directly inside /admin -> Settings)
+  and restart. server.env.example documents every setting.
 
 UPDATING
 
   Unzip the new version into a new folder, then move server.env and the data
-  folder across from the old one.
+  folder across from the old one (or run `amalgative-server upgrade` if installed
+  via install-server.sh).
 
 LICENSE
 

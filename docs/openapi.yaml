@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.8"
+  version: "0.2.9"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -341,3 +341,74 @@ paths:
       responses:
         "201":
           description: Minted link URL
+  /admin/backups:
+    get:
+      summary: List stored SQLite backups in dataDir/backups
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Backup files with byte sizes and timestamps
+  /admin/backups/create:
+    post:
+      summary: Save a new consistent SQLite backup into dataDir/backups
+      security:
+        - AdminBearer: []
+      responses:
+        "201":
+          description: Created backup file metadata
+  /admin/backups/download:
+    get:
+      summary: Download a stored backup file by filename (?file=...)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: SQLite binary attachment
+  /admin/backups/delete:
+    post:
+      summary: Delete a stored backup file by filename
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Deletion confirmation
+  /admin/blobs/offload:
+    post:
+      summary: Offload inline SQLite blobs into configured AMED_BLOB_DIR
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Offload summary (moved count and bytes)
+  /admin/logs:
+    get:
+      summary: Read recent in-memory server log entries
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Recent structured log lines
+  /admin/events:
+    get:
+      summary: Authenticated Server-Sent Events stream for live logs, rooms, and audit events
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: text/event-stream feed
+  /admin/settings:
+    get:
+      summary: Inspect non-secret server.env settings and write-only secret flags
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Current writable env state
+    put:
+      summary: Update allowlisted server.env settings (mode 0600, restart required)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Saved settings confirmation

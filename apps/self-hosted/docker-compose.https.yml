@@ -1,0 +1,52 @@
+# Turnkey Production HTTPS Stack: Amalgative Server + Caddy automatic Let's Encrypt TLS.
+# Usage:
+#   DOMAIN=collab.example.com docker compose -f apps/self-hosted/docker-compose.https.yml up -d
+#   docker compose -f apps/self-hosted/docker-compose.https.yml logs amalgative-server
+#
+# Caddy terminates HTTPS/WSS on ports 80/443 automatically and proxies internally to
+# Amalgative Server on port 8788, with external blob offload and Web PKI CORS relay enabled.
+services:
+  amalgative-server:
+    image: ${AMED_IMAGE:-ghcr.io/amalgative/server:latest}
+    environment:
+      AMED_SERVER_HOST: "0.0.0.0"
+      AMED_SERVER_PORT: "8788"
+      AMED_DATA_DIR: "/data"
+      AMED_BLOB_DIR: "/data/blobs"
+      AMED_PUBLIC_URL: "https://${DOMAIN:?Set DOMAIN=collab.example.com}"
+      AMED_PKI_RELAY: ${AMED_PKI_RELAY:-1}
+      AMED_PKI_RELAY_ORIGIN: ${AMED_PKI_RELAY_ORIGIN:-*}
+      AMED_BACKUP_INTERVAL_HOURS: ${AMED_BACKUP_INTERVAL_HOURS:-24}
+      AMED_BACKUP_KEEP: ${AMED_BACKUP_KEEP:-14}
+      AMED_ADMIN_TOKEN: ${AMED_ADMIN_TOKEN:-}
+      AMED_HOST_CODE: ${AMED_HOST_CODE:-}
+      AMED_SMTP_URL: ${AMED_SMTP_URL:-}
+      AMED_MAIL_FROM: ${AMED_MAIL_FROM:-}
+      AMED_AUTH_MODE: ${AMED_AUTH_MODE:-}
+      AMED_AUTH_EMAIL: ${AMED_AUTH_EMAIL:-}
+      AMED_AUTH_ALLOWED_DOMAINS: ${AMED_AUTH_ALLOWED_DOMAINS:-}
+      AMED_OIDC_ISSUER: ${AMED_OIDC_ISSUER:-}
+      AMED_OIDC_CLIENT_ID: ${AMED_OIDC_CLIENT_ID:-}
+      AMED_OIDC_CLIENT_SECRET: ${AMED_OIDC_CLIENT_SECRET:-}
+    volumes:
+      - amed-data:/data
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - amalgative-server
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    command: caddy reverse-proxy --from https://${DOMAIN:?Set DOMAIN=collab.example.com} --to http://amalgative-server:8788
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  amed-data:
+  caddy-data:
+  caddy-config:
