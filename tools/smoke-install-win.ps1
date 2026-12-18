@@ -51,7 +51,12 @@ try {
     $State = Invoke-WebRequest -Uri "$Base/admin/state" -Headers @{ Authorization = "Bearer $AdminToken" } -UseBasicParsing
     if ($State.StatusCode -ne 200) { throw "/admin/state returned $($State.StatusCode)" }
   } finally {
-    if ($Proc -and -not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force }
+    if ($Proc -and -not $Proc.HasExited) {
+      & taskkill.exe /F /T /PID $Proc.Id 2>$null | Out-Null
+    }
+    Get-Process -Name "node" -ErrorAction SilentlyContinue | Where-Object {
+      try { $_.Path -and $_.Path.StartsWith($InstallDir, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
   }
 
