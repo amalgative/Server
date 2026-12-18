@@ -70,17 +70,28 @@ jobs:
   publish-package-managers:
     name: update Homebrew tap & Scoop bucket
     needs: [release-bundles]
-    if: startsWith(github.ref, 'refs/tags/v') && env.TAP_PUSH_TOKEN != ''
+    if: startsWith(github.ref, 'refs/tags/v')
     env:
       TAP_PUSH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
     runs-on: ubuntu-latest
     steps:
+      - name: Check TAP_PUSH_TOKEN
+        id: tok
+        run: |
+          if [ -n "${TAP_PUSH_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "TAP_PUSH_TOKEN not set; skipping automated tap/bucket update."
+          fi
       - name: Download release artifacts
+        if: steps.tok.outputs.enabled == 'true'
         uses: actions/download-artifact@v4
         with:
           name: amalgative-server-bundles
           path: artifacts
       - name: Update amalgative/homebrew-tap and amalgative/scoop-bucket
+        if: steps.tok.outputs.enabled == 'true'
         run: |
           TAG="${GITHUB_REF_NAME}"
           git config --global user.name "amalgative-release-bot"
