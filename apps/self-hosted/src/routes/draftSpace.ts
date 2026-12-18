@@ -3,7 +3,7 @@
  */
 
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { isAdmin, json, readBody, readPdfCapped, type HttpCtx } from "./httpUtils.ts";
+import { isAdminOperator, json, readBody, readPdfCapped, type HttpCtx } from "./httpUtils.ts";
 
 export function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
   const p = url.pathname;
@@ -29,7 +29,7 @@ export function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, 
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
     return readBody(req, res, (body) =>
       void ds
-        .create(body, { admin: isAdmin(req, ctx) })
+        .create(body, { admin: isAdminOperator(req, ctx) })
         .then((r) => {
           if (r.status === 201) {
             const b = r.body as { spaceId?: string };

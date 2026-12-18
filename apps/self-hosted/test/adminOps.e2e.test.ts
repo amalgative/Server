@@ -219,3 +219,150 @@ test("admin logs and authenticated SSE /admin/events stream live updates", async
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("scoped admin-readonly and admin-ops tokens enforce least privilege and record actor attribution", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "amed-ops-scoped-"));
+  const server = await startSelfHostedServer(baseCfg(dataDir, { metricsEnabled: true }));
+  try {
+    const http = server.url.replace(/^ws/, "http");
+    // Root mints readonly & ops tokens
+    const roMint = await fetch(`${http}/admin/admin-tokens`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ label: "grafana-ro", scope: "admin-readonly" }),
+    });
+    assert.equal(roMint.status, 201);
+    const roDoc = (await roMint.json()) as { id: string; token: string };
+    assert.match(roDoc.token, /^ama_/);
+
+    const opsMint = await fetch(`${http}/admin/admin-tokens`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ label: "alice-ops", scope: "admin-ops" }),
+    });
+    assert.equal(opsMint.status, 201);
+    const opsDoc = (await opsMint.json()) as { id: string; token: string };
+
+    // Read-only can read state + /metrics, but gets 403 on mutations and token minting
+    const roHdr = { authorization: `Bearer ${roDoc.token}` };
+    const roState = await fetch(`${http}/admin/state`, { headers: roHdr });
+    assert.equal(roState.status, 200);
+    const roStateJson = (await roState.json()) as { adminAccess: { kind: string; actor: string } };
+    assert.equal(roStateJson.adminAccess.kind, "readonly");
+    assert.equal(roStateJson.adminAccess.actor, "readonly:grafana-ro");
+
+    const roMetrics = await fetch(`${http}/metrics`, { headers: roHdr });
+    assert.equal(roMetrics.status, 200);
+
+    const roMutate = await fetch(`${http}/admin/members`, {
+      method: "POST",
+      headers: { ...roHdr, "content-type": "application/json" },
+      body: JSON.stringify({ id: "ro-denied@firm.example", role: "editor" }),
+    });
+    assert.equal(roMutate.status, 403);
+
+    // Ops can mutate and appears in audit log with actor "admin:alice-ops", but cannot mint admin tokens
+    const opsHdr = { authorization: `Bearer ${opsDoc.token}` };
+    const opsMutate = await fetch(`${http}/admin/members`, {
+      method: "POST",
+      headers: { ...opsHdr, "content-type": "application/json" },
+      body: JSON.stringify({ id: "added-by-ops@firm.example", role: "editor" }),
+    });
+    assert.equal(opsMutate.status, 200);
+
+    const opsMintAttempt = await fetch(`${http}/admin/admin-tokens`, {
+      method: "POST",
+      headers: { ...opsHdr, "content-type": "application/json" },
+      body: JSON.stringify({ label: "escalate", scope: "admin-ops" }),
+    });
+    assert.equal(opsMintAttempt.status, 403);
+
+    const audit = (await rjson(await fetch(`${http}/admin/audit`, { headers: roHdr }))).entries as { actor: string; action: string; target: string }[];
+    assert.ok(audit.some((e) => e.actor === "admin:alice-ops" && e.action === "member.updated" && e.target === "added-by-ops@firm.example"));
+
+    // Root revokes readonly token -> 401 afterward
+    const rev = await fetch(`${http}/admin/admin-tokens/revoke`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ id: roDoc.id }),
+    });
+    assert.equal(rev.status, 200);
+    assert.equal((await fetch(`${http}/admin/state`, { headers: roHdr })).status, 401);
+  } finally {
+    await server.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("backup verification, staged restore, and startup DB swap work safely end-to-end", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "amed-ops-restore-"));
+  let server = await startSelfHostedServer(baseCfg(dataDir));
+  let http = server.url.replace(/^ws/, "http");
+  try {
+    await fetch(`${http}/admin/members`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ id: "before@firm.example", role: "editor" }),
+    });
+    const created = await rjson(await fetch(`${http}/admin/backups/create`, { method: "POST", headers: AUTH }));
+    const backupFile = created.file as string;
+
+    // Verify backup
+    const verify = await rjson(
+      await fetch(`${http}/admin/backups/verify`, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ file: backupFile }),
+      }),
+    );
+    assert.equal(verify.ok, true);
+    assert.equal(verify.integrity, "ok");
+
+    // Mutate live DB after backup
+    await fetch(`${http}/admin/members`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ id: "after@firm.example", role: "viewer" }),
+    });
+
+    // Requires exact RESTORE confirmation
+    const badConfirm = await fetch(`${http}/admin/backups/stage-restore`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ file: backupFile, confirm: "nope" }),
+    });
+    assert.equal(badConfirm.status, 400);
+
+    const staged = await rjson(
+      await fetch(`${http}/admin/backups/stage-restore`, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ file: backupFile, confirm: "RESTORE" }),
+      }),
+    );
+    assert.equal(staged.ok, true);
+    assert.equal(staged.restartRequired, true);
+    assert.match(staged.preRestoreBackup as string, /^pre-restore-/);
+
+    const listed = await rjson(await fetch(`${http}/admin/backups`, { headers: AUTH }));
+    assert.equal(listed.pendingRestore, true);
+  } finally {
+    await server.close();
+  }
+
+  // Restart server -> pending restore swaps into place automatically
+  server = await startSelfHostedServer(baseCfg(dataDir));
+  http = server.url.replace(/^ws/, "http");
+  try {
+    const state = await rjson(await fetch(`${http}/admin/state`, { headers: AUTH }));
+    const members = state.members as { id: string }[];
+    assert.ok(members.some((m) => m.id === "before@firm.example"));
+    assert.ok(!members.some((m) => m.id === "after@firm.example"));
+
+    const listed = await rjson(await fetch(`${http}/admin/backups`, { headers: AUTH }));
+    assert.equal(listed.pendingRestore, false);
+  } finally {
+    await server.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

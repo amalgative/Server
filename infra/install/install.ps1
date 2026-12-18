@@ -9,6 +9,7 @@
 param(
   [string]$Version = "",
   [string]$Dir = "$env:LOCALAPPDATA\AmalgativeServer",
+  [string]$FromDir = "",
   [switch]$AutoStart
 )
 
@@ -18,13 +19,21 @@ $Repo = "amalgative/Server"
 $Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 $Target = if ($Arch -eq [System.Runtime.InteropServices.Architecture]::Arm64) { "windows-arm64" } else { "windows-x64" }
 
-if (-not $Version) {
+if ($FromDir) {
+  if (-not (Test-Path $FromDir)) { throw "FromDir does not exist: $FromDir" }
+  if (-not (Test-Path (Join-Path $FromDir "SHA256SUMS.txt"))) { throw "SHA256SUMS.txt not found in $FromDir" }
+  if (-not $Version) {
+    $LocalZip = Get-ChildItem -Path $FromDir -Filter "amalgative-server-*-$Target.zip" | Sort-Object Name | Select-Object -Last 1
+    if (-not $LocalZip) { throw "No amalgative-server-*-$Target.zip found in $FromDir" }
+    if ($LocalZip.Name -match "^amalgative-server-(.+)-$Target\.zip$") { $Version = "v$($Matches[1])" }
+  }
+} elseif (-not $Version) {
   Write-Host "Checking latest Amalgative Server release..."
   $Rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "amalgative-installer" }
   $Version = $Rel.tag_name
 }
 if (-not $Version) {
-  throw "Could not resolve latest release tag from GitHub."
+  throw "Could not resolve release tag."
 }
 
 $VerNum = $Version.TrimStart("v")
@@ -38,9 +47,15 @@ try {
   $ZipPath = Join-Path $Tmp $ZipName
   $SumsPath = Join-Path $Tmp "SHA256SUMS.txt"
 
-  Write-Host "Downloading $ZipName ($Version)..."
-  Invoke-WebRequest -Uri "$BaseUrl/$ZipName" -OutFile $ZipPath -UseBasicParsing
-  Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
+  if ($FromDir) {
+    Write-Host "Installing $ZipName ($Version) from $FromDir..."
+    Copy-Item -Path (Join-Path $FromDir $ZipName) -Destination $ZipPath -Force
+    Copy-Item -Path (Join-Path $FromDir "SHA256SUMS.txt") -Destination $SumsPath -Force
+  } else {
+    Write-Host "Downloading $ZipName ($Version)..."
+    Invoke-WebRequest -Uri "$BaseUrl/$ZipName" -OutFile $ZipPath -UseBasicParsing
+    Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
+  }
 
   $Expected = $null
   foreach ($Line in Get-Content $SumsPath) {
@@ -86,17 +101,51 @@ try {
     }
   }
 
+  $WrapperCmd = @"
+@echo off
+setlocal
+set "DIR=%~dp0"
+set "CMD=%~1"
+if /I "%CMD%"=="doctor" (
+  shift
+  call "%DIR%doctor.cmd" %*
+  exit /b %ERRORLEVEL%
+)
+if /I "%CMD%"=="update" goto :do_update
+if /I "%CMD%"=="upgrade" goto :do_update
+if /I "%CMD%"=="start" (
+  shift
+  call "%DIR%start.cmd" %*
+  exit /b %ERRORLEVEL%
+)
+call "%DIR%start.cmd" %*
+exit /b %ERRORLEVEL%
+:do_update
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm https://amalgative.com/install-server.ps1))) -Dir '%DIR%'"
+"@
+  [System.IO.File]::WriteAllText((Join-Path $Dir "amalgative-server.cmd"), $WrapperCmd.Replace("`n", "`r`n"))
+
   if ($AutoStart) {
     $Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$Dir\start.cmd`"" -WorkingDirectory $Dir
     $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     Register-ScheduledTask -TaskName "AmalgativeServer" -Action $Action -Trigger $Trigger -Force | Out-Null
     Write-Host "Registered scheduled logon task: AmalgativeServer"
+  } else {
+    try {
+      $ExistingTask = Get-ScheduledTask -TaskName "AmalgativeServer" -ErrorAction SilentlyContinue
+      if ($ExistingTask -and $ExistingTask.State -eq "Running") {
+        Stop-ScheduledTask -TaskName "AmalgativeServer"
+        Start-ScheduledTask -TaskName "AmalgativeServer"
+        Write-Host "Restarted scheduled task: AmalgativeServer"
+      }
+    } catch {}
   }
 
   Write-Host ""
   Write-Host "Installed Amalgative Server $Version ($Target) to: $Dir"
   Write-Host "Start server:        $Dir\start.cmd"
   Write-Host "Diagnostics/backup:  $Dir\doctor.cmd check"
+  Write-Host "Self-update CLI:     $Dir\amalgative-server.cmd update"
 } finally {
   if (Test-Path $Tmp) { Remove-Item -Path $Tmp -Recurse -Force }
 }

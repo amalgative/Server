@@ -63,10 +63,16 @@ export const DEFAULT_LINK_RATE_LIMIT: RateLimit = { perWindow: 120, windowMs: 60
 /** A per-process attempt counter. Returns false when the link is over its limit. */
 export class LinkRateLimiter {
   private readonly limit: RateLimit;
+  private readonly maxEntries: number;
   private readonly seen = new Map<string, { count: number; resetAt: number }>();
 
-  constructor(limit: RateLimit = DEFAULT_LINK_RATE_LIMIT) {
+  constructor(limit: RateLimit = DEFAULT_LINK_RATE_LIMIT, maxEntries = 50_000) {
     this.limit = limit;
+    this.maxEntries = Math.max(1, Math.floor(maxEntries));
+  }
+
+  get size(): number {
+    return this.seen.size;
   }
 
   /**
@@ -78,6 +84,14 @@ export class LinkRateLimiter {
   allow(tokenHash: string, now: number): boolean {
     const entry = this.seen.get(tokenHash);
     if (!entry || entry.resetAt <= now) {
+      if (!entry && this.seen.size >= this.maxEntries) {
+        this.sweep(now);
+        while (this.seen.size >= this.maxEntries) {
+          const oldest = this.seen.keys().next();
+          if (oldest.done) break;
+          this.seen.delete(oldest.value);
+        }
+      }
       this.seen.set(tokenHash, { count: 1, resetAt: now + this.limit.windowMs });
       return true;
     }

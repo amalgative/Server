@@ -1953,7 +1953,7 @@ export class SqliteStore
   createScopedToken(rec: {
     id: string;
     label: string;
-    scope: "workspace-owner";
+    scope: "workspace-owner" | "admin-ops" | "admin-readonly";
     workspaceId: string;
     tokenHash: string;
     createdAt: number;

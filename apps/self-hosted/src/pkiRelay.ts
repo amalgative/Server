@@ -51,27 +51,92 @@ function isBlockedIPv4(ip: string): boolean {
   return false;
 }
 
+function expandIPv6(ip: string): number[] | null {
+  const bare = ip.replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
+  if (!bare.includes(":")) return null;
+  const halves = bare.split("::");
+  if (halves.length > 2) return null;
+
+  const parseSide = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tok);
+        if (!m) return null;
+        const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+        if (octets.some((n) => n < 0 || n > 255)) return null;
+        out.push(((octets[0]! << 8) | octets[1]!) & 0xffff, ((octets[2]! << 8) | octets[3]!) & 0xffff);
+      } else if (/^[0-9a-f]{1,4}$/.test(tok)) {
+        out.push(Number.parseInt(tok, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+
+  const left = parseSide(halves[0]!);
+  if (!left) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parseSide(halves[1]!);
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
 function isBlockedIPv6(ip: string): boolean {
   const bare = ip.replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
   if (!bare.includes(":")) return false;
-  if (bare === "::" || bare === "::1") return true;
-  if (bare.startsWith("::ffff:")) {
-    const rest = bare.slice("::ffff:".length);
-    if (isBlockedIPv4(rest)) return true;
-    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
-    if (hex) {
-      const hi = Number.parseInt(hex[1]!, 16);
-      const lo = Number.parseInt(hex[2]!, 16);
-      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      if (isBlockedIPv4(v4)) return true;
-    }
-    return true; // Refuse all IPv4-mapped IPv6 literals by default unless proven public above
+  const hextets = expandIPv6(bare);
+  if (!hextets) return true; // Reject malformed IPv6 safely
+
+  const isAllZeroPrefix = (count: number) => hextets.slice(0, count).every((h) => h === 0);
+  // ::/128 Unspecified and ::1/128 Loopback
+  if (isAllZeroPrefix(7) && (hextets[7] === 0 || hextets[7] === 1)) return true;
+  // ::ffff:0:0/96 IPv4-mapped IPv6
+  if (isAllZeroPrefix(5) && hextets[5] === 0xffff) {
+    const hi = hextets[6]!;
+    const lo = hextets[7]!;
+    const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    if (isBlockedIPv4(v4)) return true;
+    return true; // Refuse all IPv4-mapped IPv6 literals by default
   }
-  const head = Number.parseInt(bare.split(":")[0] || "0", 16);
-  if ((head & 0xfe00) === 0xfc00) return true; // fc00::/7 Unique Local
-  if ((head & 0xffc0) === 0xfe80) return true; // fe80::/10 Link-Local
-  if ((head & 0xff00) === 0xff00) return true; // ff00::/8 Multicast
-  if (bare.startsWith("2001:db8:") || bare.startsWith("2001:0db8:")) return true; // Documentation
+  // 64:ff9b::/96 (well-known NAT64) and 64:ff9b:1::/48 (local NAT64)
+  if (hextets[0] === 0x0064 && hextets[1] === 0xff9b && ((hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0) || hextets[2] === 1)) {
+    return true;
+  }
+  // 100::/64 Discard-Only
+  if (hextets[0] === 0x0100 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0) return true;
+  // 2002::/16 6to4 (can embed private IPv4 targets)
+  if (hextets[0] === 0x2002) return true;
+  // fc00::/7 Unique Local
+  if ((hextets[0]! & 0xfe00) === 0xfc00) return true;
+  // fe80::/10 Link-Local
+  if ((hextets[0]! & 0xffc0) === 0xfe80) return true;
+  // fec0::/10 Deprecated Site-Local
+  if ((hextets[0]! & 0xffc0) === 0xfec0) return true;
+  // ff00::/8 Multicast
+  if ((hextets[0]! & 0xff00) === 0xff00) return true;
+  // 2001:db8::/32 Documentation
+  if (hextets[0] === 0x2001 && hextets[1] === 0x0db8) return true;
+  return false;
+}
+
+function isNonStandardNumericHost(host: string): boolean {
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  const parts = host.split(".");
+  if (parts.length >= 2 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(p))) {
+    // Block shorthand IPv4 (<4 octets, e.g. 127.1) and any octal/hex dotted segment (e.g. 0177.0.0.1, 0x7f.0.0.1).
+    if (parts.length !== 4) return true;
+    if (parts.some((p) => /^0x/i.test(p) || (p.length > 1 && p.startsWith("0")))) return true;
+  }
   return false;
 }
 
@@ -80,7 +145,7 @@ export function isBlockedPkiHost(hostname: string): boolean {
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
     return true;
   }
-  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  if (isNonStandardNumericHost(host)) return true;
   if (isBlockedIPv4(host)) return true;
   if (isBlockedIPv6(host)) return true;
   return false;

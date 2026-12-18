@@ -98,6 +98,13 @@ export function dirBytes(dir: string): number {
   return total;
 }
 
+export interface AdminAccess {
+  kind: "root" | "ops" | "readonly";
+  actor: string;
+  tokenId?: string;
+  label?: string;
+}
+
 export function isAdmin(req: IncomingMessage, ctx: HttpCtx): boolean {
   if (!ctx.config.adminToken) return false;
   const auth = req.headers.authorization;
@@ -107,8 +114,57 @@ export function isAdmin(req: IncomingMessage, ctx: HttpCtx): boolean {
   return timingSafeEqual(provided, expected);
 }
 
+export function resolveAdminAccess(req: IncomingMessage, ctx: HttpCtx): AdminAccess | null {
+  if (isAdmin(req, ctx)) return { kind: "root", actor: "admin" };
+  const auth = req.headers.authorization;
+  if (typeof auth !== "string" || !auth.startsWith("Bearer ")) return null;
+  const raw = auth.slice(7).trim();
+  if (!raw) return null;
+  const tokenHash = hashSecret(raw);
+  const ops = ctx.store.findActiveScopedToken(tokenHash, ctx.config.workspaceId, "admin-ops");
+  if (ops) return { kind: "ops", actor: `admin:${ops.label}`, tokenId: ops.id, label: ops.label };
+  const ro = ctx.store.findActiveScopedToken(tokenHash, ctx.config.workspaceId, "admin-readonly");
+  if (ro) return { kind: "readonly", actor: `readonly:${ro.label}`, tokenId: ro.id, label: ro.label };
+  return null;
+}
+
+export function requireAdminRead(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): AdminAccess | null {
+  const access = resolveAdminAccess(req, ctx);
+  if (!access) {
+    json(res, 401, { error: "unauthorized" });
+    return null;
+  }
+  return access;
+}
+
+export function requireAdminWrite(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): AdminAccess | null {
+  const access = requireAdminRead(req, res, ctx);
+  if (!access) return null;
+  if (access.kind === "readonly") {
+    json(res, 403, { error: "forbidden: read-only admin token" });
+    return null;
+  }
+  return access;
+}
+
+export function requireRootAdmin(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): AdminAccess | null {
+  const access = requireAdminRead(req, res, ctx);
+  if (!access) return null;
+  if (access.kind !== "root") {
+    json(res, 403, { error: "forbidden: root AMED_ADMIN_TOKEN required" });
+    return null;
+  }
+  return access;
+}
+
+export function isAdminOperator(req: IncomingMessage, ctx: HttpCtx): boolean {
+  const access = resolveAdminAccess(req, ctx);
+  return access !== null && access.kind !== "readonly";
+}
+
 export function isWorkspaceManager(req: IncomingMessage, ctx: HttpCtx): boolean {
-  if (isAdmin(req, ctx)) return true;
+  const access = resolveAdminAccess(req, ctx);
+  if (access && access.kind !== "readonly") return true;
   const auth = req.headers.authorization;
   if (typeof auth !== "string" || !auth.startsWith("Bearer ")) return false;
   const raw = auth.slice(7).trim();

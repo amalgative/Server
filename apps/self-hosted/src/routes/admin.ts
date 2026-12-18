@@ -4,9 +4,10 @@
 
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { parseEnv } from "node:util";
 import {
   ArtifactContentTypeSchema,
@@ -27,12 +28,14 @@ import {
   buildReadinessChecks,
   computeStorageBytes,
   exportRoomChat,
-  isAdmin,
   isWorkspaceManager,
   json,
   NAME,
   readBody,
   readRaw,
+  requireAdminRead,
+  requireAdminWrite,
+  requireRootAdmin,
   VERSION,
   type HttpCtx,
 } from "./httpUtils.ts";
@@ -145,7 +148,8 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   if (!p.startsWith("/admin/")) return false;
 
   if (p === "/admin/planrooms" || p.startsWith("/admin/planrooms/")) {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     const m = /^\/admin\/planrooms(?:\/(pr-[a-z2-7]{16})\/(rekey|delete))?$/.exec(p);
     if (m && !m[1] && req.method === "GET") {
       void ctx.planrooms.adminList().then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
@@ -157,7 +161,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
       void run
         .then((r) => {
           if (m[2] === "delete" && r.status < 300) {
-            ctx.webhooks.emit({ actor: "admin", action: "planroom.deleted", target: targetId });
+            ctx.webhooks.emit({ actor: access.actor, action: "planroom.deleted", target: targetId });
           }
           json(res, r.status, r.body);
         })
@@ -169,7 +173,8 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (p === "/admin/draft-spaces" || p.startsWith("/admin/draft-spaces/")) {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     const m = /^\/admin\/draft-spaces(?:\/(dr-[a-z2-7]{16})\/(rekey|delete))?$/.exec(p);
     if (m && !m[1] && req.method === "GET") {
       void ctx.draftSpaces.adminList().then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
@@ -181,7 +186,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
       void run
         .then((r) => {
           if (m[2] === "delete" && r.status < 300) {
-            ctx.webhooks.emit({ actor: "admin", action: "draftspace.deleted", target: targetId });
+            ctx.webhooks.emit({ actor: access.actor, action: "draftspace.deleted", target: targetId });
           }
           json(res, r.status, r.body);
         })
@@ -194,7 +199,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
 
   const adminHuddle = /^\/admin\/huddles(?:\/(h-[a-z2-7]{16})\/(rekey|delete))?$/.exec(p);
   if (adminHuddle) {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!(req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx))) return true;
     const [, huddleId, action] = adminHuddle as unknown as [string, string | undefined, string | undefined];
     if (!huddleId && req.method === "GET") {
       void ctx.huddles.adminList().then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
@@ -210,7 +215,8 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (p === "/admin/huddle-hosts" || p === "/admin/huddle-hosts/remove") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     if (req.method === "GET" && p === "/admin/huddle-hosts") {
       void ctx.store.listHuddleHosts().then((hosts) =>
         json(res, 200, { hosts: hosts.map((h) => ({ identity: h.identity, addedAt: h.addedAt, addedBy: h.addedBy })), sharedHostCode: !!ctx.config.hostCode }),
@@ -224,14 +230,14 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
         if (p === "/admin/huddle-hosts/remove") {
           return void ctx.store.removeHuddleHost(identity.toLowerCase()).then(() => json(res, 200, { ok: true }));
         }
-        return void ctx.huddles.addHost(identity, "admin").then((r) => json(res, 201, r));
+        return void ctx.huddles.addHost(identity, access.actor).then((r) => json(res, 201, r));
       });
       return true;
     }
   }
 
   if (p === "/admin/mail" || p === "/admin/mail/test") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!(req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx))) return true;
     if (req.method === "GET" && p === "/admin/mail") { json(res, 200, { enabled: ctx.mailer.enabled, status: ctx.mailStatus }); return true; }
     if (req.method === "POST" && p === "/admin/mail/test") {
       readBody(req, res, (body) => {
@@ -249,7 +255,8 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/state") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminRead(req, res, ctx);
+    if (!access) return true;
     const e = ctx.entitlement;
     const rooms = ctx.manager.describe();
     const clients = rooms.reduce((sum, r) => sum + r.members, 0);
@@ -263,6 +270,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
       name: NAME,
       version: VERSION,
       adminEnabled: !!ctx.config.adminToken,
+      adminAccess: { kind: access.kind, actor: access.actor },
       allowlistOnly: ctx.config.allowlistOnly,
       startedAt: ctx.startedAt,
       uptimeMs: Math.max(0, Date.now() - ctx.startedAt),
@@ -297,7 +305,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/diagnostics") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     void buildDiagnosticsBundle(ctx)
       .then((bundle) => {
         const body = JSON.stringify(bundle, null, 2);
@@ -316,7 +324,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "POST" && p === "/admin/rooms") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminWrite(req, res, ctx)) return true;
     readBody(req, res, (body) => {
       const room = (body as { room?: string }).room;
       if (!room) return json(res, 400, { error: "room required" });
@@ -326,36 +334,41 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "POST" && p === "/admin/members") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     readBody(req, res, (body) => {
       const { id, role } = body as { id?: string; role?: string };
       const parsedRole = RoleSchema.safeParse(role);
       if (!id || !parsedRole.success) return json(res, 400, { error: "id + valid role required" });
       ctx.store.upsertMember(id.trim(), parsedRole.data);
-      ctx.webhooks.emit({ actor: "admin", action: "member.updated", target: id.trim(), detail: `role=${parsedRole.data}` });
+      ctx.webhooks.emit({ actor: access.actor, action: "member.updated", target: id.trim(), detail: `role=${parsedRole.data}` });
       return json(res, 200, { ok: true });
     });
     return true;
   }
 
   if (req.method === "POST" && p === "/admin/members/remove") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     readBody(req, res, (body) => {
       const id = (body as { id?: string }).id;
       if (!id) return json(res, 400, { error: "id required" });
       ctx.store.removeMember(id);
-      ctx.webhooks.emit({ actor: "admin", action: "member.updated", target: id, detail: "removed" });
+      ctx.webhooks.emit({ actor: access.actor, action: "member.updated", target: id, detail: "removed" });
       return json(res, 200, { ok: true });
     });
     return true;
   }
 
   if (req.method === "POST" && p === "/admin/kick") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     readBody(req, res, (body) => {
       const { room, clientId } = body as { room?: string; clientId?: string };
       if (!room || !clientId) return json(res, 400, { error: "room + clientId required" });
-      return json(res, 200, { ok: ctx.manager.kick(room, clientId) });
+      const ok = ctx.manager.kick(room, clientId);
+      if (ok) ctx.webhooks.emit({ actor: access.actor, action: "member.kicked", target: `${room}:${clientId}` });
+      return json(res, 200, { ok });
     });
     return true;
   }
@@ -442,13 +455,16 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/owner-tokens") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
-    json(res, 200, { tokens: ctx.store.listScopedTokens(ctx.config.workspaceId) });
+    if (!requireAdminRead(req, res, ctx)) return true;
+    json(res, 200, {
+      tokens: ctx.store.listScopedTokens(ctx.config.workspaceId).filter((t) => t.scope === "workspace-owner"),
+    });
     return true;
   }
 
   if (req.method === "POST" && p === "/admin/owner-tokens") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     readBody(req, res, (body) => {
       const label = typeof (body as { label?: unknown }).label === "string" ? (body as { label: string }).label.trim() : "";
       if (!label || label.length > 120) return json(res, 400, { error: "label (1–120 chars) required" });
@@ -461,39 +477,90 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
         workspaceId: ctx.config.workspaceId,
         tokenHash: hashSecret(token),
         createdAt: Date.now(),
-        createdBy: "admin",
+        createdBy: access.actor,
       });
-      ctx.webhooks.emit({ actor: "admin", action: "owner_token.created", target: id, detail: label });
+      ctx.webhooks.emit({ actor: access.actor, action: "owner_token.created", target: id, detail: label });
       return json(res, 201, { id, label, scope: "workspace-owner", workspaceId: ctx.config.workspaceId, token });
     });
     return true;
   }
 
   if (req.method === "POST" && p === "/admin/owner-tokens/revoke") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     readBody(req, res, (body) => {
       const id = typeof (body as { id?: unknown }).id === "string" ? (body as { id: string }).id.trim() : "";
       if (!id) return json(res, 400, { error: "id required" });
       if (!ctx.store.revokeScopedToken(id, Date.now())) return json(res, 404, { error: "no such token" });
-      ctx.webhooks.emit({ actor: "admin", action: "owner_token.revoked", target: id });
+      ctx.webhooks.emit({ actor: access.actor, action: "owner_token.revoked", target: id });
+      return json(res, 200, { ok: true, id });
+    });
+    return true;
+  }
+
+  if (req.method === "GET" && p === "/admin/admin-tokens") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    const tokens = ctx.store
+      .listScopedTokens(ctx.config.workspaceId)
+      .filter((t) => t.scope === "admin-ops" || t.scope === "admin-readonly");
+    json(res, 200, { tokens });
+    return true;
+  }
+
+  if (req.method === "POST" && p === "/admin/admin-tokens") {
+    const access = requireRootAdmin(req, res, ctx);
+    if (!access) return true;
+    readBody(req, res, (body) => {
+      const b = body as { label?: unknown; scope?: unknown };
+      const label = typeof b.label === "string" ? b.label.trim() : "";
+      const scope = b.scope === "admin-ops" || b.scope === "admin-readonly" ? b.scope : null;
+      if (!label || label.length > 120) return json(res, 400, { error: "label (1–120 chars) required" });
+      if (!scope) return json(res, 400, { error: "scope must be admin-readonly or admin-ops" });
+      const id = `adm-${randomBytes(8).toString("hex")}`;
+      const token = `ama_${randomBytes(32).toString("base64url")}`;
+      const createdAt = Date.now();
+      ctx.store.createScopedToken({
+        id,
+        label,
+        scope,
+        workspaceId: ctx.config.workspaceId,
+        tokenHash: hashSecret(token),
+        createdAt,
+        createdBy: access.actor,
+      });
+      ctx.webhooks.emit({ actor: access.actor, action: "admin_token.created", target: id, detail: `${label} (${scope})` });
+      return json(res, 201, { id, label, scope, workspaceId: ctx.config.workspaceId, token, createdAt });
+    });
+    return true;
+  }
+
+  if (req.method === "POST" && p === "/admin/admin-tokens/revoke") {
+    const access = requireRootAdmin(req, res, ctx);
+    if (!access) return true;
+    readBody(req, res, (body) => {
+      const id = typeof (body as { id?: unknown }).id === "string" ? (body as { id: string }).id.trim() : "";
+      if (!id) return json(res, 400, { error: "id required" });
+      if (!ctx.store.revokeScopedToken(id, Date.now())) return json(res, 404, { error: "no such token" });
+      ctx.webhooks.emit({ actor: access.actor, action: "admin_token.revoked", target: id });
       return json(res, 200, { ok: true, id });
     });
     return true;
   }
 
   if (req.method === "GET" && p === "/admin/auth/sessions") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     json(res, 200, ctx.auth.adminListSessions());
     return true;
   }
 
   if (req.method === "POST" && p === "/admin/auth/sessions/revoke") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     readBody(req, res, (body) => {
       const r = ctx.auth.adminRevokeSession(body);
       if (r.status < 300) {
         const b = body as { id?: string; identity?: string };
-        ctx.webhooks.emit({ actor: "admin", action: "auth.session.revoked", target: b.id ?? b.identity ?? "session" });
+        ctx.webhooks.emit({ actor: access.actor, action: "auth.session.revoked", target: b.id ?? b.identity ?? "session" });
       }
       return json(res, r.status, r.body);
     });
@@ -501,7 +568,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/chat") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     void ctx.store
       .listChatRoomStats()
       .then((rooms) => json(res, 200, { rooms }))
@@ -510,7 +577,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/chat/export") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     const room = (url.searchParams.get("room") ?? "").trim();
     if (!room) { json(res, 400, { error: "room required" }); return true; }
     void exportRoomChat(ctx, room)
@@ -520,7 +587,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "POST" && p === "/admin/chat/clear") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminWrite(req, res, ctx)) return true;
     readBody(req, res, (body) => {
       const room = typeof (body as { room?: unknown }).room === "string" ? (body as { room: string }).room.trim() : "";
       if (!room) return json(res, 400, { error: "room required" });
@@ -533,7 +600,8 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "POST" && p === "/admin/backup") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminRead(req, res, ctx);
+    if (!access) return true;
     const tmpPath = join(tmpdir(), `amed-backup-${randomBytes(8).toString("hex")}.sqlite`);
     try {
       ctx.store.backupTo(tmpPath);
@@ -546,7 +614,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
         "content-length": String(buf.length),
       });
       res.end(buf);
-      ctx.webhooks.emit({ actor: "admin", action: "backup.downloaded", target: `amalgative-backup-${stamp}.sqlite` });
+      ctx.webhooks.emit({ actor: access.actor, action: "backup.downloaded", target: `amalgative-backup-${stamp}.sqlite` });
     } catch {
       if (!res.headersSent) json(res, 500, { error: "backup failed" });
     } finally {
@@ -560,7 +628,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/audit") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     const limitRaw = url.searchParams.get("limit");
     const beforeRaw = url.searchParams.get("beforeId");
     const action = (url.searchParams.get("action") ?? "").trim() || undefined;
@@ -571,13 +639,13 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/webhooks") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     json(res, 200, { webhooks: ctx.webhooks.listWebhooks() });
     return true;
   }
 
   if (req.method === "POST" && p === "/admin/webhooks") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminWrite(req, res, ctx)) return true;
     readBody(req, res, (body) => {
       void ctx.webhooks.createWebhook(body).then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
     });
@@ -585,7 +653,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "POST" && p === "/admin/webhooks/delete") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminWrite(req, res, ctx)) return true;
     readBody(req, res, (body) => {
       const r = ctx.webhooks.deleteWebhook(body);
       return json(res, r.status, r.body);
@@ -594,7 +662,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "POST" && p === "/admin/webhooks/test") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminWrite(req, res, ctx)) return true;
     readBody(req, res, (body) => {
       void ctx.webhooks.sendTest(body).then((r) => json(res, r.status, r.body)).catch(() => json(res, 500, { error: "internal" }));
     });
@@ -602,7 +670,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/update-check") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     void checkLatestRelease(VERSION)
       .then((out) => json(res, 200, out))
       .catch(() => json(res, 200, { ok: false, currentVersion: VERSION, releaseUrl: "https://github.com/amalgative/Server/releases", error: "check failed" }));
@@ -610,7 +678,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/backups") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     const bkpDir = join(ctx.config.dataDir, "backups");
     let backups: { file: string; bytes: number; modifiedAt: number }[] = [];
     try {
@@ -624,12 +692,16 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     } catch {
       backups = [];
     }
-    json(res, 200, { backups });
+    json(res, 200, {
+      backups,
+      pendingRestore: existsSync(join(ctx.config.dataDir, "rooms.db.pending-restore")),
+    });
     return true;
   }
 
   if (req.method === "POST" && p === "/admin/backups/create") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     const bkpDir = join(ctx.config.dataDir, "backups");
     mkdirSync(bkpDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "-").slice(0, 19);
@@ -638,7 +710,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     try {
       ctx.store.backupTo(dest);
       const bytes = statSync(dest).size;
-      ctx.webhooks.emit({ actor: "admin", action: "backup.created", target: file, detail: `${bytes} bytes` });
+      ctx.webhooks.emit({ actor: access.actor, action: "backup.created", target: file, detail: `${bytes} bytes` });
       json(res, 201, { ok: true, file, bytes });
     } catch {
       json(res, 500, { error: "backup failed" });
@@ -647,7 +719,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/backups/download") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     const file = (url.searchParams.get("file") ?? "").trim();
     if (!file || !BACKUP_FILE_RE.test(file)) { json(res, 400, { error: "valid .sqlite file required" }); return true; }
     const full = join(ctx.config.dataDir, "backups", file);
@@ -667,8 +739,95 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     return true;
   }
 
+  if (req.method === "POST" && p === "/admin/backups/verify") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    readBody(req, res, (body) => {
+      const file = typeof (body as { file?: unknown }).file === "string" ? (body as { file: string }).file.trim() : "";
+      if (!file || !BACKUP_FILE_RE.test(file)) return json(res, 400, { error: "valid .sqlite file required" });
+      const full = join(ctx.config.dataDir, "backups", file);
+      if (!existsSync(full)) return json(res, 404, { error: "backup not found" });
+      let db: DatabaseSync | null = null;
+      try {
+        const bytes = statSync(full).size;
+        db = new DatabaseSync(full, { readOnly: true });
+        const chk = db.prepare("PRAGMA integrity_check").get();
+        const integrity = chk ? String(Object.values(chk)[0]) : "unknown";
+        const tableRows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+        const tables = tableRows.map((r) => r.name);
+        const hasCoreTables = ["rooms", "huddles", "planrooms"].every((t) => tables.includes(t));
+        const ok = integrity === "ok" && hasCoreTables;
+        return json(res, 200, { ok, file, bytes, integrity, tables });
+      } catch (e) {
+        return json(res, 200, {
+          ok: false,
+          file,
+          bytes: 0,
+          integrity: e instanceof Error ? e.message : "unreadable sqlite",
+          tables: [],
+        });
+      } finally {
+        try {
+          db?.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+    return true;
+  }
+
+  if (req.method === "POST" && p === "/admin/backups/stage-restore") {
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
+    readBody(req, res, (body) => {
+      const b = body as { file?: unknown; confirm?: unknown };
+      const file = typeof b.file === "string" ? b.file.trim() : "";
+      const confirm = typeof b.confirm === "string" ? b.confirm.trim() : "";
+      if (!file || !BACKUP_FILE_RE.test(file)) return json(res, 400, { error: "valid .sqlite file required" });
+      if (confirm !== "RESTORE") return json(res, 400, { error: 'confirmation required (confirm: "RESTORE")' });
+      const full = join(ctx.config.dataDir, "backups", file);
+      if (!existsSync(full)) return json(res, 404, { error: "backup not found" });
+
+      let db: DatabaseSync | null = null;
+      try {
+        db = new DatabaseSync(full, { readOnly: true });
+        const chk = db.prepare("PRAGMA integrity_check").get();
+        const integrity = chk ? String(Object.values(chk)[0]) : "unknown";
+        const tableRows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+        const tables = tableRows.map((r) => r.name);
+        if (integrity !== "ok" || !["rooms", "huddles", "planrooms"].every((t) => tables.includes(t))) {
+          return json(res, 400, { error: `backup failed verification (${integrity})` });
+        }
+      } catch {
+        return json(res, 400, { error: "backup is not a readable SQLite database" });
+      } finally {
+        try {
+          db?.close();
+        } catch {
+          /* ignore */
+        }
+      }
+
+      try {
+        const bkpDir = join(ctx.config.dataDir, "backups");
+        mkdirSync(bkpDir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "-").slice(0, 19);
+        const preRestoreBackup = `pre-restore-${stamp}.sqlite`;
+        ctx.store.backupTo(join(bkpDir, preRestoreBackup));
+        const pendingPath = join(ctx.config.dataDir, "rooms.db.pending-restore");
+        copyFileSync(full, pendingPath);
+        ctx.webhooks.emit({ actor: access.actor, action: "backup.restore_staged", target: file, detail: preRestoreBackup });
+        return json(res, 200, { ok: true, file, preRestoreBackup, restartRequired: true });
+      } catch {
+        return json(res, 500, { error: "could not stage restore" });
+      }
+    });
+    return true;
+  }
+
   if (req.method === "POST" && p === "/admin/backups/delete") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     readBody(req, res, (body) => {
       const file = typeof (body as { file?: unknown }).file === "string" ? (body as { file: string }).file.trim() : "";
       if (!file || !BACKUP_FILE_RE.test(file)) return json(res, 400, { error: "valid .sqlite file required" });
@@ -676,7 +835,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
       if (!existsSync(full)) return json(res, 404, { error: "backup not found" });
       try {
         unlinkSync(full);
-        ctx.webhooks.emit({ actor: "admin", action: "backup.deleted", target: file });
+        ctx.webhooks.emit({ actor: access.actor, action: "backup.deleted", target: file });
         return json(res, 200, { ok: true, file });
       } catch {
         return json(res, 500, { error: "could not delete backup" });
@@ -686,11 +845,12 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "POST" && p === "/admin/blobs/offload") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     if (!ctx.config.blobDir) { json(res, 400, { error: "AMED_BLOB_DIR is not configured" }); return true; }
     try {
       const result = ctx.store.offloadInlineBlobs();
-      ctx.webhooks.emit({ actor: "admin", action: "blobs.offloaded", target: ctx.config.blobDir, detail: `${result.migratedCount} blobs (${result.migratedBytes} bytes)` });
+      ctx.webhooks.emit({ actor: access.actor, action: "blobs.offloaded", target: ctx.config.blobDir, detail: `${result.migratedCount} blobs (${result.migratedBytes} bytes)` });
       json(res, 200, { ok: true, ...result });
     } catch {
       json(res, 500, { error: "blob offload failed" });
@@ -699,7 +859,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/logs") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     const limitRaw = url.searchParams.get("limit");
     const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : 120;
     json(res, 200, { entries: ctx.logBuffer ? ctx.logBuffer.list(limit) : [] });
@@ -707,7 +867,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (req.method === "GET" && p === "/admin/events") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    if (!requireAdminRead(req, res, ctx)) return true;
     if (!ctx.adminEvents) { json(res, 503, { error: "live event stream unavailable" }); return true; }
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
@@ -724,7 +884,8 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
   }
 
   if (p === "/admin/settings") {
-    if (!isAdmin(req, ctx)) { json(res, 401, { error: "unauthorized" }); return true; }
+    const access = req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx);
+    if (!access) return true;
     const file = ctx.config.settingsFile;
     if (req.method === "GET") {
       if (!file) {
@@ -777,7 +938,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
           const prev = existsSync(file) ? readFileSync(file, "utf8") : "";
           mkdirSync(dirname(file), { recursive: true });
           writeFileSync(file, upsertEnvText(prev, clean), { mode: 0o600 });
-          ctx.webhooks.emit({ actor: "admin", action: "settings.updated", target: file, detail: Object.keys(clean).join(",") });
+          ctx.webhooks.emit({ actor: access.actor, action: "settings.updated", target: file, detail: Object.keys(clean).join(",") });
           return json(res, 200, { ok: true, updated: Object.keys(clean), restartRequired: true });
         } catch {
           return json(res, 500, { error: "could not write settings file" });

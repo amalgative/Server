@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.9"
+  version: "0.2.10"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -365,6 +365,45 @@ paths:
       responses:
         "200":
           description: SQLite binary attachment
+  /admin/admin-tokens:
+    get:
+      summary: List scoped admin tokens (admin-readonly and admin-ops)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Scoped admin tokens list (hashes omitted)
+    post:
+      summary: Mint a scoped admin token (requires root AMED_ADMIN_TOKEN)
+      security:
+        - AdminBearer: []
+      responses:
+        "201":
+          description: Minted scoped admin token (shown once)
+  /admin/admin-tokens/revoke:
+    post:
+      summary: Revoke a scoped admin token by id (requires root AMED_ADMIN_TOKEN)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Revocation confirmation
+  /admin/backups/verify:
+    post:
+      summary: Run PRAGMA integrity_check and table validation against a stored SQLite backup
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Backup verification result
+  /admin/backups/stage-restore:
+    post:
+      summary: Verify backup, take a safety snapshot, and stage rooms.db.pending-restore for next restart
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Staged restore confirmation
   /admin/backups/delete:
     post:
       summary: Delete a stored backup file by filename

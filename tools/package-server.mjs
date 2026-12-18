@@ -290,6 +290,105 @@ function notices(packages, nodeVersion) {
   return parts.join("\n") + "\n";
 }
 
+export function renderHomebrewFormula(version, sums) {
+  const tag = `v${version}`;
+  const urlFor = (target) => `https://github.com/amalgative/Server/releases/download/${tag}/amalgative-server-${version}-${target}.zip`;
+  const block = (target) => {
+    const sha = sums[`amalgative-server-${version}-${target}.zip`];
+    return sha ? `      url "${urlFor(target)}"\n      sha256 "${sha}"` : null;
+  };
+  const macArm = block("macos-arm64");
+  const macX64 = block("macos-x64");
+  const linArm = block("linux-arm64");
+  const linX64 = block("linux-x64");
+  return [
+    "class AmalgativeServer < Formula",
+    '  desc "Apache-2.0 self-hosted collaboration server for Amalgative Redline, Draft, and Sequence"',
+    '  homepage "https://amalgative.com/software/server/"',
+    `  version "${version}"`,
+    '  license "Apache-2.0"',
+    "",
+    "  on_macos do",
+    macArm ? `    on_arm do\n${macArm}\n    end` : "",
+    macX64 ? `    on_intel do\n${macX64}\n    end` : "",
+    "  end",
+    "",
+    "  on_linux do",
+    linArm ? `    on_arm do\n${linArm}\n    end` : "",
+    linX64 ? `    on_intel do\n${linX64}\n    end` : "",
+    "  end",
+    "",
+    "  def install",
+    '    libexec.install Dir["*"]',
+    '    (bin/"amalgative-server").write <<~EOS',
+    "      #!/bin/sh",
+    '      case "${1:-start}" in',
+    `        doctor) shift; exec "#{libexec}/doctor.sh" "$@" ;;`,
+    `        start) shift; exec "#{libexec}/start.sh" "$@" ;;`,
+    `        *) exec "#{libexec}/start.sh" "$@" ;;`,
+    "      esac",
+    "    EOS",
+    '    chmod 0755, bin/"amalgative-server"',
+    "  end",
+    "",
+    "  test do",
+    '    assert_match "Node", shell_output("#{bin}/amalgative-server doctor check || true")',
+    "  end",
+    "end",
+    "",
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
+}
+
+export function renderScoopManifest(version, sums) {
+  const tag = `v${version}`;
+  const arch = {};
+  for (const [scoopKey, target] of [
+    ["64bit", "windows-x64"],
+    ["arm64", "windows-arm64"],
+  ]) {
+    const file = `amalgative-server-${version}-${target}.zip`;
+    const sha = sums[file];
+    if (sha) {
+      arch[scoopKey] = {
+        url: `https://github.com/amalgative/Server/releases/download/${tag}/${file}`,
+        hash: sha,
+        extract_dir: `amalgative-server-${version}-${target}`,
+      };
+    }
+  }
+  return (
+    JSON.stringify(
+      {
+        version,
+        description: "Apache-2.0 self-hosted collaboration server for Amalgative Redline, Draft, and Sequence",
+        homepage: "https://amalgative.com/software/server/",
+        license: "Apache-2.0",
+        architecture: arch,
+        bin: [["start.cmd", "amalgative-server"], "doctor.cmd"],
+        persist: ["data", "server.env"],
+        checkver: { github: "https://github.com/amalgative/Server" },
+        autoupdate: {
+          architecture: {
+            "64bit": {
+              url: "https://github.com/amalgative/Server/releases/download/v$version/amalgative-server-$version-windows-x64.zip",
+              extract_dir: "amalgative-server-$version-windows-x64",
+            },
+            arm64: {
+              url: "https://github.com/amalgative/Server/releases/download/v$version/amalgative-server-$version-windows-arm64.zip",
+              extract_dir: "amalgative-server-$version-windows-arm64",
+            },
+          },
+          hash: { url: "https://github.com/amalgative/Server/releases/download/v$version/SHA256SUMS.txt" },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+  );
+}
+
 // ── main ─────────────────────────────────────────────────────────────────────
 async function main() {
   const a = parseArgs(process.argv.slice(2));
@@ -357,7 +456,9 @@ async function main() {
   const latest = { product: "server", display: version, canonical, channel: "release", released: a.released, files, sha256: byKey, bytes: sizes, node: a.nodeVersion, commit, dirty };
   writeFileSync(join(a.out, "latest.json"), JSON.stringify(latest, null, 2) + "\n");
   writeFileSync(join(a.out, "SHA256SUMS.txt"), Object.entries(sums).map(([n, h]) => `${h}  ${n}`).join("\n") + "\n");
-  console.log(`  ${relative(process.cwd(), join(a.out, "latest.json"))}, SHA256SUMS.txt written. Nothing was uploaded.`);
+  writeFileSync(join(a.out, "amalgative-server.rb"), renderHomebrewFormula(canonical, sums));
+  writeFileSync(join(a.out, "amalgative-server.scoop.json"), renderScoopManifest(canonical, sums));
+  console.log(`  ${relative(process.cwd(), join(a.out, "latest.json"))}, SHA256SUMS.txt, Homebrew/Scoop manifests written. Nothing was uploaded.`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === (await import("node:fs")).realpathSync(process.argv[1])) {

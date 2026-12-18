@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TARGETS, bundleServer } from "./package-server.mjs";
+import { TARGETS, bundleServer, renderHomebrewFormula, renderScoopManifest } from "./package-server.mjs";
 
 test("package-server declares all 6 desktop/server standalone ZIP targets", () => {
   const names = Object.keys(TARGETS);
@@ -30,4 +30,26 @@ test("bundleServer emits server.mjs, doctor.mjs, admin.html, and server.env.exam
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("renderHomebrewFormula and renderScoopManifest emit valid platform manifests", () => {
+  const sums = {
+    "amalgative-server-0.2.10-macos-arm64.zip": "aaaa",
+    "amalgative-server-0.2.10-macos-x64.zip": "bbbb",
+    "amalgative-server-0.2.10-linux-arm64.zip": "cccc",
+    "amalgative-server-0.2.10-linux-x64.zip": "dddd",
+    "amalgative-server-0.2.10-windows-x64.zip": "eeee",
+    "amalgative-server-0.2.10-windows-arm64.zip": "ffff",
+  };
+  const rb = renderHomebrewFormula("0.2.10", sums);
+  assert.match(rb, /class AmalgativeServer < Formula/);
+  assert.match(rb, /sha256 "aaaa"/);
+  assert.match(rb, /sha256 "dddd"/);
+  assert.match(rb, /doctor\.sh/);
+
+  const scoop = JSON.parse(renderScoopManifest("0.2.10", sums));
+  assert.equal(scoop.version, "0.2.10");
+  assert.equal(scoop.architecture["64bit"].hash, "eeee");
+  assert.equal(scoop.architecture.arm64.hash, "ffff");
+  assert.deepEqual(scoop.persist, ["data", "server.env"]);
 });

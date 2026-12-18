@@ -2,6 +2,14 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.10
+
+### Added & Hardened
+- **Scoped admin tokens (`admin-readonly` & `admin-ops`) with audit attribution:** Added `GET`/`POST /admin/admin-tokens` and `POST /admin/admin-tokens/revoke` (root `AMED_ADMIN_TOKEN` only), allowing read-only tokens to monitor `/admin/state` and scrape `/metrics` (`403` on writes) and ops tokens to perform day-to-day operations with `admin:<label>` operator attribution in `/admin/audit`.
+- **Backup verification & staged database restore:** Added `POST /admin/backups/verify` (`PRAGMA integrity_check` + core table validation) and `POST /admin/backups/stage-restore` (`confirm: "RESTORE"`), which takes an automatic pre-restore safety snapshot, stages `rooms.db.pending-restore`, and cleanly swaps it into place at startup before opening `SqliteStore`.
+- **Self-updater CLI & native package manifests:** Added `amalgative-server update|upgrade`, `--from-dir` / `-FromDir` local SHA-256 verified installs + service restart hooks in `install.sh` / `install.ps1`, and automated Homebrew (`amalgative-server.rb`) and Scoop (`amalgative-server.scoop.json`) manifest generation in `tools/package-server.mjs` and `.github/workflows/release.yml`.
+- **Security hardening, compatibility matrix & CI smoke/soak suite:** Enforced bounded memory on `LinkRateLimiter` (`maxEntries = 50_000`), expanded IPv6/NAT64/6to4/shorthand-IPv4 SSRF defenses, disabled HTTP 3xx webhook redirects (`redirect: "manual"`), added `docs/COMPATIBILITY.md`, `apps/self-hosted/test/securityHardening.test.ts`, `apps/self-hosted/test/concurrencySoak.e2e.test.ts`, `tools/smoke-install.mjs`, and `installer-smoke` in `.github/workflows/gate.yml`.
+
 ## 0.2.9
 
 ### Added

@@ -156,9 +156,14 @@ export function createWebhookService(deps: WebhookServiceDeps): WebhookService {
             "x-amalgative-signature-256": `sha256=${sig}`,
           },
           body: rawBody,
+          redirect: "manual",
           signal: ctrl.signal,
         });
         lastStatus = res.status;
+        if (res.status >= 300 && res.status < 400) {
+          lastError = "webhook redirects are not permitted";
+          break;
+        }
         if (res.ok) {
           if (!closed) store.recordWebhookDelivery(hook.id, { at: nowFn(), status: res.status, error: null });
           return { ok: true, status: res.status, error: null };

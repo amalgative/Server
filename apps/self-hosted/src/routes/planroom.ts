@@ -3,7 +3,7 @@
  */
 
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { isAdmin, json, readBody, readPdfCapped, type HttpCtx } from "./httpUtils.ts";
+import { isAdminOperator, json, readBody, readPdfCapped, type HttpCtx } from "./httpUtils.ts";
 
 export function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
   const p = url.pathname;
@@ -27,7 +27,7 @@ export function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, ur
 
   if (p === "/planrooms") {
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
-    return readBody(req, res, (body) => send(pr.create(body, { admin: isAdmin(req, ctx) })));
+    return readBody(req, res, (body) => send(pr.create(body, { admin: isAdminOperator(req, ctx) })));
   }
   if (p === "/planrooms/join") {
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });

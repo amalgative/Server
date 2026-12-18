@@ -13,6 +13,7 @@ REPO="amalgative/Server"
 INSTALL_DIR="${AMED_INSTALL_DIR:-${HOME}/.local/share/amalgative-server}"
 BIN_DIR="${HOME}/.local/bin"
 TAG=""
+FROM_DIR=""
 WITH_SERVICE=0
 
 while [ "$#" -gt 0 ]; do
@@ -20,12 +21,17 @@ while [ "$#" -gt 0 ]; do
     --version)
       shift
       TAG="${1:-}"
-      [ -n "$TAG" ] || { echo "Error: --version requires a value (e.g. v0.2.9)" >&2; exit 2; }
+      [ -n "$TAG" ] || { echo "Error: --version requires a value (e.g. v0.2.10)" >&2; exit 2; }
       ;;
     --dir)
       shift
       INSTALL_DIR="${1:-}"
       [ -n "$INSTALL_DIR" ] || { echo "Error: --dir requires a path" >&2; exit 2; }
+      ;;
+    --from-dir)
+      shift
+      FROM_DIR="${1:-}"
+      [ -n "$FROM_DIR" ] || { echo "Error: --from-dir requires a path" >&2; exit 2; }
       ;;
     --service)
       WITH_SERVICE=1
@@ -35,10 +41,11 @@ while [ "$#" -gt 0 ]; do
 Install or upgrade Amalgative Server (Linux / macOS).
 
 Options:
-  --version TAG   Install a specific tag (default: latest release)
-  --dir PATH      Install directory (default: $HOME/.local/share/amalgative-server)
-  --service       Install and start a user background service (systemd/launchd)
-  -h, --help      Show this help
+  --version TAG     Install a specific tag (default: latest release)
+  --dir PATH        Install directory (default: $HOME/.local/share/amalgative-server)
+  --from-dir PATH   Install from a local release directory containing ZIP + SHA256SUMS.txt
+  --service         Install and start a user background service (systemd/launchd)
+  -h, --help        Show this help
 EOF
       exit 0
       ;;
@@ -100,7 +107,18 @@ http_download() {
   fi
 }
 
-if [ -z "$TAG" ]; then
+if [ -n "$FROM_DIR" ]; then
+  [ -d "$FROM_DIR" ] || { echo "Error: --from-dir does not exist: ${FROM_DIR}" >&2; exit 1; }
+  [ -f "${FROM_DIR}/SHA256SUMS.txt" ] || { echo "Error: ${FROM_DIR}/SHA256SUMS.txt not found." >&2; exit 1; }
+  if [ -z "$TAG" ]; then
+    LOCAL_ZIP=$(find "$FROM_DIR" -maxdepth 1 -type f -name "amalgative-server-*-${TARGET}.zip" | sort | tail -n 1)
+    [ -n "$LOCAL_ZIP" ] || { echo "Error: no amalgative-server-*-${TARGET}.zip found in ${FROM_DIR}" >&2; exit 1; }
+    BASE_ZIP=$(basename "$LOCAL_ZIP")
+    VER="${BASE_ZIP#amalgative-server-}"
+    VER="${VER%-${TARGET}.zip}"
+    TAG="v${VER}"
+  fi
+elif [ -z "$TAG" ]; then
   echo "Checking latest Amalgative Server release..."
   RELEASE_JSON=$(http_get "https://api.github.com/repos/${REPO}/releases/latest")
   TAG=$(printf '%s' "$RELEASE_JSON" | tr ',' '\n' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
@@ -118,9 +136,16 @@ TMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t amed-install)
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 
-echo "Downloading ${ZIP_NAME} (${TAG})..."
-http_download "${BASE_URL}/${ZIP_NAME}" "${TMP_DIR}/${ZIP_NAME}"
-http_download "${BASE_URL}/SHA256SUMS.txt" "${TMP_DIR}/SHA256SUMS.txt"
+if [ -n "$FROM_DIR" ]; then
+  echo "Installing ${ZIP_NAME} (${TAG}) from ${FROM_DIR}..."
+  [ -f "${FROM_DIR}/${ZIP_NAME}" ] || { echo "Error: ${FROM_DIR}/${ZIP_NAME} not found." >&2; exit 1; }
+  cp "${FROM_DIR}/${ZIP_NAME}" "${TMP_DIR}/${ZIP_NAME}"
+  cp "${FROM_DIR}/SHA256SUMS.txt" "${TMP_DIR}/SHA256SUMS.txt"
+else
+  echo "Downloading ${ZIP_NAME} (${TAG})..."
+  http_download "${BASE_URL}/${ZIP_NAME}" "${TMP_DIR}/${ZIP_NAME}"
+  http_download "${BASE_URL}/SHA256SUMS.txt" "${TMP_DIR}/SHA256SUMS.txt"
+fi
 
 EXPECTED_SHA=$(awk -v f="$ZIP_NAME" '$2 == f || $2 == ("*" f) { print $1; exit }' "${TMP_DIR}/SHA256SUMS.txt")
 if [ -z "$EXPECTED_SHA" ]; then
@@ -183,7 +208,7 @@ case "\$CMD" in
     shift
     exec "\$DIR/doctor.sh" "\$@"
     ;;
-  upgrade)
+  update|upgrade)
     shift
     exec sh -c 'curl -fsSL https://amalgative.com/install-server.sh | sh -s -- --dir "'"\$DIR"'" "\$@"' _ "\$@"
     ;;
@@ -193,6 +218,16 @@ case "\$CMD" in
 esac
 EOF
 chmod 755 "${BIN_DIR}/amalgative-server"
+
+if [ "$WITH_SERVICE" -eq 0 ]; then
+  if [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet amalgative-server.service 2>/dev/null; then
+    systemctl --user restart amalgative-server.service
+    echo "Restarted active systemd user service: amalgative-server.service"
+  elif [ "$OS" = "macos" ] && command -v launchctl >/dev/null 2>&1 && launchctl list com.amalgative.server >/dev/null 2>&1; then
+    launchctl kickstart -k "gui/$(id -u)/com.amalgative.server" >/dev/null 2>&1 || true
+    echo "Restarted launchd user agent: com.amalgative.server"
+  fi
+fi
 
 if [ "$WITH_SERVICE" -eq 1 ]; then
   if [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
@@ -252,4 +287,4 @@ echo "  ${INSTALL_DIR}/start.sh"
 echo "Or via PATH wrapper (~/.local/bin):"
 echo "  amalgative-server start"
 echo "  amalgative-server doctor check"
-echo "  amalgative-server upgrade"
+echo "  amalgative-server update"

@@ -109,6 +109,19 @@ jobs:
               console.log("docker smoke ok");
             })().catch((e) => { console.error(e); process.exit(1); });
           '
+          docker exec amed-smoke node /app/doctor.mjs check
       - name: Tear down smoke container
         if: always()
         run: docker rm -f amed-smoke || true
+
+  installer-smoke:
+    name: installer + doctor smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node tools/smoke-install.mjs

@@ -781,6 +781,7 @@
     </svg>
     <h1>Amalgative Server</h1>
     <span class="pill accent" id="licenseBadge">Apache-2.0</span>
+    <span class="pill warn hidden" id="accessRolePill"></span>
     <span class="muted" id="versionTag" style="font-size:11px;white-space:nowrap"></span>
   </div>
 
@@ -1171,6 +1172,28 @@
           <p class="muted" id="authSessionsEmpty">No identity sessions recorded.</p>
           <p class="msg" id="authSessionsMsg" role="status"></p>
         </div>
+
+        <div class="card" id="adminTokensCard">
+          <div class="card-head">
+            <h2>Scoped Admin Tokens</h2>
+          </div>
+          <p class="lede muted">Delegate <b>Read-Only</b> access (for Grafana/Prometheus scraping and monitoring) or <b>Ops</b> access (day-to-day administration without granting root token minting). Root <code>AMED_ADMIN_TOKEN</code> is required to mint or revoke admin tokens.</p>
+          <div class="once hidden" id="adminTokenOnce" role="status"></div>
+          <div class="tablewrap"><table>
+            <thead><tr><th>Label</th><th>Scope</th><th>Status</th><th>Issued</th><th></th></tr></thead>
+            <tbody id="adminTokensBody"></tbody>
+          </table></div>
+          <p class="muted" id="adminTokensEmpty">No scoped admin tokens minted.</p>
+          <div class="row" style="margin-top:12px">
+            <input id="adminTokenLabel" placeholder="token label, e.g. grafana-ro" style="flex:1;min-width:190px" autocomplete="off" />
+            <select id="adminTokenScope" aria-label="Admin token scope">
+              <option value="admin-readonly">admin-readonly (monitor)</option>
+              <option value="admin-ops">admin-ops (operator)</option>
+            </select>
+            <button id="issueAdminTokenBtn" data-act="issue-admin-token">Mint admin token</button>
+          </div>
+          <p class="msg" id="adminTokensMsg" role="status"></p>
+        </div>
       </section>
 
       <!-- Email & Diagnostics -->
@@ -1249,6 +1272,9 @@
           <div class="card-head">
             <h2>Stored SQLite Backups <span class="count" id="backupsCount"></span></h2>
             <button class="ghost sm" id="createBackupBtn" data-act="create-backup">Create backup now</button>
+          </div>
+          <div class="notice hidden" id="pendingRestoreBanner" role="status" style="margin-bottom:10px">
+            <strong>Restore staged:</strong> <code>rooms.db.pending-restore</code> is queued and verified. Restart Amalgative Server to swap it into service cleanly.
           </div>
           <div class="tablewrap"><table>
             <thead><tr><th>Backup File</th><th>Size</th><th>Modified</th><th></th></tr></thead>
@@ -1423,6 +1449,7 @@
     hosts: [],
     links: [],
     ownerTokens: [],
+    adminTokens: [],
     chatRooms: [],
     authSessions: [],
     authConfig: null,
@@ -1560,8 +1587,22 @@
     $("autoRefreshBtn").classList.remove("hidden");
     $("inspectorToggleBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
     if (!sseCtrl) startSse();
+
+    const acc = s.adminAccess || { kind: "root", actor: "admin" };
+    const rolePill = $("accessRolePill");
+    if (acc.kind === "readonly") {
+      rolePill.textContent = "Read-Only (" + acc.actor + ")";
+      rolePill.className = "pill warn";
+      rolePill.classList.remove("hidden");
+    } else if (acc.kind === "ops") {
+      rolePill.textContent = "Ops (" + acc.actor + ")";
+      rolePill.className = "pill accent";
+      rolePill.classList.remove("hidden");
+    } else {
+      rolePill.classList.add("hidden");
+    }
 
     renderStatusBar(s);
     renderRoomsAndMembers(s);
@@ -2378,6 +2419,60 @@
     loadOwnerTokens();
   }
 
+  async function loadAdminTokens() {
+    const r = await call("/admin/admin-tokens");
+    if (!r.ok) return say("adminTokensMsg", refusal(r, "loading scoped admin tokens"), "err");
+    lists.adminTokens = Array.isArray(r.body && r.body.tokens) ? r.body.tokens : [];
+    renderAdminTokens();
+  }
+
+  function renderAdminTokens() {
+    renderIf("adminTokens", lists.adminTokens, () => {
+      const shown = lists.adminTokens.slice().sort((a, b) => b.createdAt - a.createdAt);
+      $("adminTokensEmpty").style.display = shown.length ? "none" : "block";
+      $("adminTokensBody").innerHTML = shown.map((t) => {
+        const revoked = t.revokedAt !== null && t.revokedAt !== undefined;
+        return `<tr class="${revoked ? "gone" : ""}">
+          <td><b>${esc(t.label)}</b><span class="sub"><code>${esc(t.id)}</code></span></td>
+          <td><code>${esc(t.scope)}</code></td>
+          <td><span class="state ${revoked ? "gone" : "open"}">${revoked ? "Revoked" : "Active"}</span></td>
+          <td>${when(t.createdAt, "date")}</td>
+          <td class="actions">${revoked ? "" : `<button class="danger" data-act="revoke-admin-token" data-id="${esc(t.id)}">Revoke</button>`}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function issueAdminToken(btn) {
+    const label = $("adminTokenLabel").value.trim();
+    const scope = $("adminTokenScope").value;
+    if (!label) return say("adminTokensMsg", "Enter a label for the scoped admin token first.", "err");
+    btn.disabled = true;
+    const r = await call("/admin/admin-tokens", { method: "POST", body: JSON.stringify({ label, scope }) });
+    btn.disabled = false;
+    if (!r.ok) return say("adminTokensMsg", refusal(r, "minting the scoped admin token"), "err");
+    $("adminTokenLabel").value = "";
+    say("adminTokensMsg", "");
+    showOnce("adminTokenOnce", `Scoped admin token for <b>${esc(r.body.label)}</b> (<code>${esc(r.body.scope)}</code>)`, r.body.token, `
+      <p><b>Shown once.</b> The server stores only its SHA-256 hash.</p>`);
+    loadAdminTokens();
+  }
+
+  async function revokeAdminToken(btn, id) {
+    const yes = await confirmStep({
+      title: `Revoke admin token ${id}?`,
+      body: `<p>Any monitor or operator using this bearer token loses access immediately.</p>`,
+      ok: "Revoke token", danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call("/admin/admin-tokens/revoke", { method: "POST", body: JSON.stringify({ id }) });
+    btn.disabled = false;
+    if (!r.ok) return say("adminTokensMsg", refusal(r, "revoking the scoped admin token"), "err");
+    say("adminTokensMsg", `Revoked admin token ${id}.`, "ok");
+    loadAdminTokens();
+  }
+
   async function loadLinks() {
     const r = await call("/admin/links");
     if (!r.ok) return say("linksMsg", refusal(r, "loading links"), "err");
@@ -2727,15 +2822,18 @@
     refresh();
   }
 
+  let pendingRestoreFlag = false;
   async function loadBackups() {
     const r = await call("/admin/backups");
     if (!r.ok) return say("backupsListMsg", refusal(r, "loading stored backups"), "err");
     lists.backups = Array.isArray(r.body && r.body.backups) ? r.body.backups : [];
+    pendingRestoreFlag = !!(r.body && r.body.pendingRestore);
+    $("pendingRestoreBanner").classList.toggle("hidden", !pendingRestoreFlag);
     renderBackups();
   }
 
   function renderBackups() {
-    renderIf("backups", lists.backups, () => {
+    renderIf("backups", [lists.backups, pendingRestoreFlag], () => {
       $("backupsCount").textContent = lists.backups.length ? `(${lists.backups.length})` : "";
       $("backupsEmpty").style.display = lists.backups.length ? "none" : "block";
       $("backupsBody").innerHTML = lists.backups.map((b) => `
@@ -2744,11 +2842,46 @@
           <td class="muted">${esc(fmtBytes(b.bytes))}</td>
           <td>${when(b.modifiedAt)}</td>
           <td class="actions">
+            <button class="ghost" data-act="verify-backup-file" data-id="${esc(b.file)}">Verify</button>
             <button class="ghost" data-act="dl-backup-file" data-id="${esc(b.file)}">Download</button>
+            <button class="ghost" data-act="stage-restore-file" data-id="${esc(b.file)}">Stage Restore</button>
             <button class="danger" data-act="del-backup-file" data-id="${esc(b.file)}">Delete</button>
           </td>
         </tr>`).join("");
     });
+  }
+
+  async function verifyBackupFile(btn, file) {
+    btn.disabled = true;
+    const r = await call("/admin/backups/verify", { method: "POST", body: JSON.stringify({ file }) });
+    btn.disabled = false;
+    if (!r.ok) return say("backupsListMsg", refusal(r, "verifying backup"), "err");
+    const b = r.body || {};
+    say(
+      "backupsListMsg",
+      b.ok
+        ? `Verified ${file}: integrity=${b.integrity}, ${Array.isArray(b.tables) ? b.tables.length : 0} tables (${fmtBytes(b.bytes || 0)}).`
+        : `Verification FAILED for ${file}: ${b.integrity || "corrupt"}`,
+      b.ok ? "ok" : "err",
+    );
+  }
+
+  async function stageRestoreFile(btn, file) {
+    const yes = await confirmStep({
+      title: `Stage restore from ${file}?`,
+      body: `<p>This takes an automatic safety backup of the current database, verifies <code>${esc(file)}</code>, and stages <code>rooms.db.pending-restore</code> for the next server restart.</p>
+        <label style="display:block;margin-top:8px">Type <code>RESTORE</code> to confirm:<br/><input id="confirmRestoreInput" placeholder="RESTORE" style="margin-top:6px;width:100%" autocomplete="off" /></label>`,
+      ok: "Stage Restore", danger: true,
+    });
+    if (!yes) return;
+    const typed = ($("confirmRestoreInput") && $("confirmRestoreInput").value || "").trim();
+    if (typed !== "RESTORE") return say("backupsListMsg", "Restore cancelled (confirmation text did not match RESTORE).", "err");
+    btn.disabled = true;
+    const r = await call("/admin/backups/stage-restore", { method: "POST", body: JSON.stringify({ file, confirm: "RESTORE" }) });
+    btn.disabled = false;
+    if (!r.ok) return say("backupsListMsg", refusal(r, "staging restore"), "err");
+    say("backupsListMsg", `Staged ${file} (safety backup: ${r.body.preRestoreBackup}). Restart server to apply.`, "ok");
+    loadBackups();
   }
 
   async function createBackupNow(btn) {
@@ -3303,6 +3436,8 @@
         case "delete-draftspace": return void remove("draftspace", btn, id);
         case "issue-owner-token": return void issueOwnerToken(btn);
         case "revoke-owner-token": return void revokeOwnerToken(btn, id);
+        case "issue-admin-token": return void issueAdminToken(btn);
+        case "revoke-admin-token": return void revokeAdminToken(btn, id);
         case "revoke-link": return void revokeAdminLink(btn, id);
         case "export-chat": return void exportChat(btn, id);
         case "clear-chat": return void clearChat(btn, id);
@@ -3316,6 +3451,8 @@
         case "download-diagnostics": return void downloadDiagnostics(btn);
         case "download-backup": return void downloadBackup(btn);
         case "create-backup": return void createBackupNow(btn);
+        case "verify-backup-file": return void verifyBackupFile(btn, id);
+        case "stage-restore-file": return void stageRestoreFile(btn, id);
         case "dl-backup-file": return void downloadBackupFile(btn, id);
         case "del-backup-file": return void deleteBackupFile(btn, id);
         case "offload-blobs": return void offloadBlobs(btn);

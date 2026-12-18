@@ -13,7 +13,8 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { createServer as createHttpsServer } from "node:https";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { SqliteStore, LinkRateLimiter } from "@amalgative/storage";
@@ -57,7 +58,7 @@ import {
   endHtml,
   fileBytes,
   HTML_SECURITY_HEADERS,
-  isAdmin,
+  isAdminOperator,
   isWorkspaceManager,
   json,
   MAX_JSON_BODY,
@@ -68,6 +69,7 @@ import {
   readBody,
   readPdfCapped,
   readRaw,
+  resolveAdminAccess,
   VERSION,
   type HttpCtx,
 } from "./routes/httpUtils.ts";
@@ -120,8 +122,39 @@ export async function startSelfHostedServer(
   const mailStatus = mailStatusLine(mailSettings.config);
 
   mkdirSync(config.dataDir, { recursive: true });
+  const dbPath = join(config.dataDir, "rooms.db");
+  const pendingRestorePath = join(config.dataDir, "rooms.db.pending-restore");
+  if (existsSync(pendingRestorePath)) {
+    let pendingOk = false;
+    try {
+      const checkDb = new DatabaseSync(pendingRestorePath, { readOnly: true });
+      try {
+        const res = checkDb.prepare("PRAGMA integrity_check").get();
+        pendingOk = (res ? Object.values(res)[0] : null) === "ok";
+      } finally {
+        checkDb.close();
+      }
+    } catch {
+      pendingOk = false;
+    }
+    if (pendingOk) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "-").slice(0, 19);
+      if (existsSync(dbPath)) {
+        const backupsDir = join(config.dataDir, "backups");
+        mkdirSync(backupsDir, { recursive: true });
+        copyFileSync(dbPath, join(backupsDir, `pre-startup-swap-${stamp}.sqlite`));
+      }
+      rmSync(`${dbPath}-wal`, { force: true });
+      rmSync(`${dbPath}-shm`, { force: true });
+      renameSync(pendingRestorePath, dbPath);
+      emitLog("warn", NAME, `applied staged database restore -> rooms.db (previous DB archived in backups/)`);
+    } else {
+      renameSync(pendingRestorePath, `${pendingRestorePath}.invalid`);
+      emitLog("error", NAME, `staged restore failed PRAGMA integrity_check; moved to rooms.db.pending-restore.invalid`);
+    }
+  }
   const store = new SqliteStore(
-    join(config.dataDir, "rooms.db"),
+    dbPath,
     config.blobDir ? { blobDir: config.blobDir } : undefined,
   );
   emitLog("info", NAME, `blob storage: ${config.blobDir ? `external (${config.blobDir})` : "sqlite (rooms.db)"}`);
@@ -474,7 +507,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     }
     if (p.startsWith("/admin/")) {
       const managerAllowed = p === "/admin/permissions" || p === "/admin/links" || p === "/admin/links/revoke";
-      const ok = isAdmin(req, ctx) || (managerAllowed && isWorkspaceManager(req, ctx));
+      const ok = !!resolveAdminAccess(req, ctx) || (managerAllowed && isWorkspaceManager(req, ctx));
       if (!ok) {
         if (!ctx.adminFailLimiter.allow(`admin:${req.socket.remoteAddress ?? "?"}`, Date.now())) {
           return json(res, 429, { error: "too many failed admin auth attempts" });
@@ -529,7 +562,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   if (req.method === "POST" && p === "/huddles") {
     return readBody(req, res, (body) => {
       ctx.huddles
-        .create(body, { admin: isAdmin(req, ctx) })
+        .create(body, { admin: isAdminOperator(req, ctx) })
         .then((r) => json(res, r.status, r.body))
         .catch(() => json(res, 500, { error: "internal" }));
     });
@@ -727,7 +760,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
 
   if (req.method === "GET" && p === "/metrics") {
     if (!ctx.config.metricsEnabled) return json(res, 404, { error: "not found" });
-    if (!ctx.config.metricsPublic && !isAdmin(req, ctx)) return json(res, 401, { error: "unauthorized" });
+    if (!ctx.config.metricsPublic && !resolveAdminAccess(req, ctx)) return json(res, 401, { error: "unauthorized" });
     const rooms = ctx.manager.describe();
     const clients = rooms.reduce((sum, r) => sum + r.members, 0);
     const dbBase = join(ctx.config.dataDir, "rooms.db");
