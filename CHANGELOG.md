@@ -2,6 +2,15 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.8
+
+### Changed & Added
+- **Amalgative Workbench `/admin` & `/login` UI overhaul:** Replaced the narrow card-and-wrapping-tab layout with a full-bleed desktop-style workbench matching Amalgative Redline, Draft, and Sequence:
+  - **Shared Dark / Light / OLED themes:** Exact Amalgative Dark (`#0f1013` / `#16181d` / `#1c1f26`), Light (`#eef1f5` / `#ffffff` / `#e7ebf1`), and OLED (`#000000`) palettes with an in-memory theme switcher in the top bar (zero persistent browser storage writes).
+  - **Left vertical navigation rail & quick-jump bar:** Single-line grouped sections with SVG icons, live counts, `/` hotkey global view filter, and quick actions (`/login`, hot backup, diagnostics).
+  - **Fleshed-out Overview & Contextual Right Inspector:** Added clickable 6-tile KPI summary cards, a visual **Storage & Blob Footprint** breakdown bar (`rooms.db` vs `AMED_BLOB_DIR`), **Recent Audit Activity** preview, interactive row selection feeding a live **Contextual Inspector** (or Server Topology overview), Huddle state filter pills, Audit JSON export + pagination, and a docked **Bottom Status Bar** with service pills (`Mail`, `PKI`, `Auth`) and copyable endpoint URL.
+- **Unified `/login` sign-in portal:** Updated `GET /login` to use the same top chrome bar, Dark/Light/OLED theme toggle, sharp workbench card geometry, and bottom status line.
+
 ## 0.2.7
 
 ### Added

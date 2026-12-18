@@ -1,51 +1,166 @@
 /**
  * Built-in `GET /login` HTML page for self-hosted Email OTP & OIDC sign-in.
- * Self-contained HTML/CSS/JS with zero external assets, matching /admin styling.
+ * Self-contained HTML/CSS/JS with zero external assets, matching the Amalgative Workbench /admin UI.
  */
 
 export const LOGIN_HTML = `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="color-scheme" content="dark light" />
 <title>Amalgative Server — Sign In</title>
 <style>
-  :root {
-    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e9ef;
-    --muted: #8b93a6; --accent: #4c9aff; --bad: #ff6b6b; --good: #3fd293;
+  :root,
+  :root[data-theme="dark"] {
+    --bg-app: #0f1013;
+    --bg-panel: #16181d;
+    --bg-elev: #1c1f26;
+    --bg-sunk: #0b0c0f;
+    --border: #2a2e37;
+    --text: #e6e8ec;
+    --text-dim: #9aa0ab;
+    --accent: #38bdf8;
+    --accent-fg: #06131c;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --bad: #ff5c5c;
+    --good: #22c55e;
+  }
+  :root[data-theme="light"] {
+    --bg-app: #eef1f5;
+    --bg-panel: #ffffff;
+    --bg-elev: #e7ebf1;
+    --bg-sunk: #f5f7fa;
+    --border: #ccd3dd;
+    --text: #1b1f27;
+    --text-dim: #5b636f;
+    --accent: #0369a1;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(3, 105, 161, 0.10);
+    --bad: #c92a1e;
+    --good: #157a3a;
+  }
+  :root[data-theme="oled"] {
+    --bg-app: #000000;
+    --bg-panel: #000000;
+    --bg-elev: #131417;
+    --bg-sunk: #000000;
+    --border: #26282e;
+    --text: #e6e8ec;
+    --text-dim: #8b909a;
+    --accent: #38bdf8;
+    --accent-fg: #031119;
+    --accent-soft: rgba(56, 189, 248, 0.16);
+    --bad: #ff5c5c;
+    --good: #22c55e;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         background: var(--bg); color: var(--text); min-height: 100vh; display: flex;
-         align-items: center; justify-content: center; padding: 20px; }
-  main { width: 100%; max-width: 480px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
-  h1 { margin: 0 0 6px; font-size: 18px; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg-app);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  .topbar {
+    height: 40px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 14px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; }
+  .brand svg { width: 17px; height: 17px; color: var(--accent); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 3px; background: var(--bg-sunk); overflow: hidden; }
+  .seg button {
+    background: transparent; color: var(--text-dim); border: 0; border-radius: 0;
+    padding: 3px 8px; font-size: 11px; font-weight: 600; height: 24px; cursor: pointer;
+  }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .card {
+    width: 100%;
+    max-width: 460px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 20px 22px;
+  }
+  h1 { margin: 0 0 4px; font-size: 16px; font-weight: 700; }
   p { margin: 8px 0; }
-  .muted { color: var(--muted); font-size: 13px; }
-  label { display: block; font-size: 12px; color: var(--muted); margin-top: 14px; margin-bottom: 4px; }
-  input { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px;
-          background: var(--bg); color: var(--text); font: inherit; }
-  button, a.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-                  padding: 9px 14px; border-radius: 6px; border: 1px solid var(--accent);
-                  background: var(--accent); color: #09111f; font: 600 13px/1 inherit;
-                  cursor: pointer; text-decoration: none; }
-  button.ghost { background: transparent; color: var(--text); border-color: var(--line); }
+  .muted { color: var(--text-dim); font-size: 12px; }
+  label { display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); margin-top: 12px; margin-bottom: 4px; }
+  input {
+    width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 3px;
+    background: var(--bg-sunk); color: var(--text); font: inherit;
+  }
+  input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  button.btn, button[type="button"], a.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 7px 12px; border-radius: 3px; border: 1px solid var(--accent);
+    background: var(--accent); color: var(--accent-fg); font: 600 12px/1 inherit;
+    cursor: pointer; text-decoration: none;
+  }
+  button.ghost { background: var(--bg-elev); color: var(--text); border-color: var(--border); }
   button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
   button:disabled { opacity: 0.55; cursor: default; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   .hidden { display: none; }
-  .msg { font-size: 13px; min-height: 18px; margin-top: 10px; }
+  .msg { font-size: 12px; min-height: 18px; margin-top: 10px; }
   .msg.err { color: var(--bad); }
   .msg.ok { color: var(--good); }
-  .divider { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
-  textarea.tok { width: 100%; height: 74px; margin-top: 8px; padding: 8px; border-radius: 6px;
-                 border: 1px solid var(--line); background: var(--bg); color: var(--good);
-                 font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; resize: none; }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .divider { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
+  textarea.tok {
+    width: 100%; height: 74px; margin-top: 8px; padding: 8px; border-radius: 3px;
+    border: 1px solid var(--border); background: var(--bg-sunk); color: var(--good);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; resize: none;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: var(--bg-sunk);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: 2px;
+  }
+  .statusbar {
+    height: 26px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    background: var(--bg-panel);
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-dim);
+  }
 </style>
 </head>
 <body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="15" height="5" rx="1" />
+      <rect x="2.5" y="9" width="15" height="5" rx="1" />
+      <path d="M5.5 5h1.5M5.5 11.5h1.5M10 14v3M5 17h10" />
+    </svg>
+    <span>Amalgative Server</span>
+  </div>
+  <div class="seg" role="group" aria-label="Color theme">
+    <button type="button" data-theme-set="dark" aria-pressed="true">Dark</button>
+    <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+    <button type="button" data-theme-set="oled" aria-pressed="false">OLED</button>
+  </div>
+</header>
 <main>
   <div class="card">
     <h1>Amalgative Server Sign In</h1>
@@ -69,7 +184,7 @@ export const LOGIN_HTML = `<!doctype html>
         <button id="logoutBtn" type="button" class="danger">Sign out</button>
       </div>
       <p class="msg" id="sessionMsg" role="status"></p>
-      <div id="sessionsWrap" class="hidden" style="margin-top:14px">
+      <div id="sessionsWrap" class="hidden" style="margin-top:12px">
         <p class="muted" style="margin-bottom:6px">Active sessions for your account:</p>
         <div id="sessionsList" class="muted" style="font-size:12px"></div>
       </div>
@@ -107,11 +222,25 @@ export const LOGIN_HTML = `<!doctype html>
     </div>
   </div>
 </main>
+<footer class="statusbar">
+  <span>Amalgative Server Identity Portal</span>
+  <span>Session tokens never leave your browser except via Bearer Authorization</span>
+</footer>
 <script>
   const $ = (id) => document.getElementById(id);
   let activeToken = "";
   let challengeId = "";
   let challengeEmail = "";
+
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-theme-set]");
+    if (!t) return;
+    const val = t.dataset.themeSet;
+    document.documentElement.dataset.theme = val;
+    for (const b of document.querySelectorAll("[data-theme-set]")) {
+      b.setAttribute("aria-pressed", b === t ? "true" : "false");
+    }
+  });
 
   function say(id, text, cls) {
     const el = $(id);
@@ -121,7 +250,7 @@ export const LOGIN_HTML = `<!doctype html>
 
   function safeAppRedirect(raw) {
     if (!raw) return "";
-    if (/^amalgative-(redline|draft|sequence):\/\//i.test(raw)) return raw;
+    if (/^amalgative-(redline|draft|sequence):\\/\\//i.test(raw)) return raw;
     try {
       const u = new URL(raw);
       if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) return u.toString();

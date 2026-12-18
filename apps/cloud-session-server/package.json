@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/cloud-session-server",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "type": "module",
   "description": "Amalgative Cloud session-server — stateless, seat-metered room host.",
@@ -8,11 +8,11 @@
     "start": "node src/server.ts"
   },
   "dependencies": {
-    "@amalgative/licensing": "0.2.7",
-    "@amalgative/protocol": "0.2.7",
-    "@amalgative/storage": "0.2.7",
-    "@amalgative/sync-core": "0.2.7",
-    "@amalgative/ws-host": "0.2.7",
+    "@amalgative/licensing": "0.2.8",
+    "@amalgative/protocol": "0.2.8",
+    "@amalgative/storage": "0.2.8",
+    "@amalgative/sync-core": "0.2.8",
+    "@amalgative/ws-host": "0.2.8",
     "ws": "^8.18.0"
   },
   "devDependencies": {
