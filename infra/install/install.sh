@@ -192,6 +192,7 @@ for f in server.mjs doctor.mjs admin.html server.env.example README.txt THIRD_PA
   fi
 done
 chmod 755 "${INSTALL_DIR}/start.sh" "${INSTALL_DIR}/doctor.sh" "${INSTALL_DIR}/node/bin/node" 2>/dev/null || true
+printf '%s\n' "$VER" > "${INSTALL_DIR}/VERSION"
 
 mkdir -p "$BIN_DIR"
 cat > "${BIN_DIR}/amalgative-server" <<EOF
@@ -199,6 +200,106 @@ cat > "${BIN_DIR}/amalgative-server" <<EOF
 set -eu
 DIR="${INSTALL_DIR}"
 CMD="\${1:-start}"
+check_update() {
+  CUR=\$(cat "\$DIR/VERSION" 2>/dev/null || echo "unknown")
+  REL_JSON=\$(curl -fsSL "https://api.github.com/repos/amalgative/Server/releases/latest" -H "User-Agent: amalgative-server-cli" 2>/dev/null || true)
+  LATEST=\$(printf '%s' "\$REL_JSON" | tr -d '\n' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  if [ -z "\$LATEST" ]; then
+    echo "Installed: v\${CUR} (unable to reach GitHub Releases)"
+    exit 1
+  fi
+  LATEST_NUM=\${LATEST#v}
+  if [ "\$CUR" = "\$LATEST_NUM" ]; then
+    echo "Up to date: v\${CUR}"
+  else
+    echo "Update available: v\${CUR} -> v\${LATEST_NUM} (run: amalgative-server update)"
+  fi
+}
+svc_cmd() {
+  SUB="\${1:-status}"
+  OS_NAME=\$(uname -s)
+  if [ "\$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
+    UNIT_DIR="\${HOME}/.config/systemd/user"
+    UNIT="\${UNIT_DIR}/amalgative-server.service"
+    case "\$SUB" in
+      install)
+        mkdir -p "\$UNIT_DIR"
+        cat > "\$UNIT" <<UNIT_EOF
+[Unit]
+Description=Amalgative Server (Apache-2.0 collaboration server)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=\$DIR
+ExecStart=\$DIR/start.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT_EOF
+        systemctl --user daemon-reload
+        systemctl --user enable --now amalgative-server.service
+        echo "Installed and started amalgative-server.service"
+        ;;
+      status)
+        if [ ! -f "\$UNIT" ]; then echo "Service not installed (run: amalgative-server service install)"; exit 0; fi
+        systemctl --user status --no-pager amalgative-server.service || true
+        ;;
+      restart)
+        systemctl --user restart amalgative-server.service
+        echo "Restarted amalgative-server.service"
+        ;;
+      uninstall)
+        systemctl --user disable --now amalgative-server.service >/dev/null 2>&1 || true
+        rm -f "\$UNIT"
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+        echo "Removed amalgative-server.service"
+        ;;
+      *) echo "Usage: amalgative-server service [install|status|restart|uninstall]" >&2; exit 2 ;;
+    esac
+  elif [ "\$OS_NAME" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; then
+    PLIST="\${HOME}/Library/LaunchAgents/com.amalgative.server.plist"
+    case "\$SUB" in
+      install)
+        mkdir -p "\${HOME}/Library/LaunchAgents" "\$DIR/data"
+        cat > "\$PLIST" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.amalgative.server</string>
+  <key>ProgramArguments</key><array><string>\$DIR/start.sh</string></array>
+  <key>WorkingDirectory</key><string>\$DIR</string>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>\$DIR/data/server.log</string>
+  <key>StandardErrorPath</key><string>\$DIR/data/server.err.log</string>
+</dict></plist>
+PLIST_EOF
+        launchctl unload "\$PLIST" >/dev/null 2>&1 || true
+        launchctl load -w "\$PLIST"
+        echo "Installed and loaded com.amalgative.server"
+        ;;
+      status)
+        if [ ! -f "\$PLIST" ]; then echo "Service not installed (run: amalgative-server service install)"; exit 0; fi
+        launchctl list com.amalgative.server || echo "Service inactive"
+        ;;
+      restart)
+        launchctl kickstart -k "gui/\$(id -u)/com.amalgative.server"
+        echo "Restarted com.amalgative.server"
+        ;;
+      uninstall)
+        launchctl unload "\$PLIST" >/dev/null 2>&1 || true
+        rm -f "\$PLIST"
+        echo "Removed com.amalgative.server"
+        ;;
+      *) echo "Usage: amalgative-server service [install|status|restart|uninstall]" >&2; exit 2 ;;
+    esac
+  else
+    echo "Service manager unavailable on this host (systemd user or launchd required)."
+    exit 0
+  fi
+}
 case "\$CMD" in
   start)
     shift || true
@@ -208,9 +309,20 @@ case "\$CMD" in
     shift
     exec "\$DIR/doctor.sh" "\$@"
     ;;
+  service)
+    shift || true
+    svc_cmd "\${1:-status}"
+    ;;
   update|upgrade)
-    shift
+    shift || true
+    if [ "\${1:-}" = "--check" ]; then
+      check_update
+      exit 0
+    fi
     exec sh -c 'curl -fsSL https://amalgative.com/install-server.sh | sh -s -- --dir "'"\$DIR"'" "\$@"' _ "\$@"
+    ;;
+  version)
+    cat "\$DIR/VERSION" 2>/dev/null || echo "unknown"
     ;;
   *)
     exec "\$DIR/start.sh" "\$@"

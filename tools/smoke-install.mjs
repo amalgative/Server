@@ -71,6 +71,12 @@ try {
   assert.ok(existsSync(join(installDir, "doctor.sh")));
   assert.ok(existsSync(join(installDir, "start.sh")));
   assert.ok(existsSync(join(fakeHome, ".local/bin/amalgative-server")));
+  assert.ok(existsSync(join(installDir, "VERSION")));
+  const svcRes = spawnSync(join(fakeHome, ".local/bin/amalgative-server"), ["service", "status"], {
+    env: { ...process.env, HOME: fakeHome },
+    encoding: "utf8",
+  });
+  assert.equal(svcRes.status, 0, `service status failed: ${svcRes.stderr}`);
 
   const port = await freePort();
   const dataDir = join(installDir, "data");

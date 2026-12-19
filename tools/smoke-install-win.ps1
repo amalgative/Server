@@ -15,11 +15,13 @@ try {
   Write-Host "smoke-install-win: installing from $DistDir..."
   & "$PWD\infra\install\install.ps1" -FromDir $DistDir -Dir $InstallDir
 
-  foreach ($File in @("server.mjs", "doctor.mjs", "doctor.cmd", "start.cmd", "amalgative-server.cmd")) {
+  foreach ($File in @("server.mjs", "doctor.mjs", "doctor.cmd", "start.cmd", "amalgative-server.cmd", "VERSION")) {
     if (-not (Test-Path (Join-Path $InstallDir $File))) {
       throw "Missing expected file: $File"
     }
   }
+  & cmd.exe /c "`"$InstallDir\amalgative-server.cmd`" service status"
+  if ($LASTEXITCODE -ne 0) { throw "amalgative-server service status failed" }
 
   $EnvFile = Join-Path $InstallDir "server.env"
   "AMED_SERVER_HOST=127.0.0.1`r`nAMED_SERVER_PORT=$Port`r`nAMED_ADMIN_TOKEN=$AdminToken`r`nAMED_JOIN_CODE=win-join`r`n" | Set-Content -Path $EnvFile -NoNewline

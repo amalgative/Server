@@ -101,7 +101,9 @@ try {
     }
   }
 
-  $WrapperCmd = @"
+  [System.IO.File]::WriteAllText((Join-Path $Dir "VERSION"), "$VerNum`n")
+
+  $WrapperCmd = @'
 @echo off
 setlocal
 set "DIR=%~dp0"
@@ -111,6 +113,11 @@ if /I "%CMD%"=="doctor" (
   call "%DIR%doctor.cmd" %*
   exit /b %ERRORLEVEL%
 )
+if /I "%CMD%"=="version" (
+  type "%DIR%VERSION"
+  exit /b %ERRORLEVEL%
+)
+if /I "%CMD%"=="service" goto :do_service
 if /I "%CMD%"=="update" goto :do_update
 if /I "%CMD%"=="upgrade" goto :do_update
 if /I "%CMD%"=="start" (
@@ -120,9 +127,18 @@ if /I "%CMD%"=="start" (
 )
 call "%DIR%start.cmd" %*
 exit /b %ERRORLEVEL%
+:do_service
+set "SUB=%~2"
+if "%SUB%"=="" set "SUB=status"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$dir='%DIR%'.TrimEnd('\'); $sub='%SUB%'.ToLowerInvariant(); switch ($sub) { 'install' { $a=New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c \"' + $dir + '\start.cmd\"') -WorkingDirectory $dir; $t=New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; Register-ScheduledTask -TaskName 'AmalgativeServer' -Action $a -Trigger $t -Force | Out-Null; Write-Host 'Installed AmalgativeServer scheduled task' } 'status' { $x=Get-ScheduledTask -TaskName 'AmalgativeServer' -ErrorAction SilentlyContinue; if (-not $x) { Write-Host 'Service not installed (run: amalgative-server service install)' } else { Write-Host ('AmalgativeServer: ' + $x.State) } } 'restart' { Stop-ScheduledTask -TaskName 'AmalgativeServer' -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName 'AmalgativeServer'; Write-Host 'Restarted AmalgativeServer' } 'uninstall' { Unregister-ScheduledTask -TaskName 'AmalgativeServer' -Confirm:$false -ErrorAction SilentlyContinue; Write-Host 'Removed AmalgativeServer' } default { Write-Error 'Usage: amalgative-server service [install|status|restart|uninstall]'; exit 2 } }"
+exit /b %ERRORLEVEL%
 :do_update
+if /I "%~2"=="--check" (
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$cur=(Get-Content '%DIR%VERSION' -Raw).Trim(); $rel=Invoke-RestMethod -Uri 'https://api.github.com/repos/amalgative/Server/releases/latest' -Headers @{'User-Agent'='amalgative-server-cli'}; $latest=($rel.tag_name -replace '^v',''); if ($cur -eq $latest) { Write-Host ('Up to date: v' + $cur) } else { Write-Host ('Update available: v' + $cur + ' -> v' + $latest + ' (run: amalgative-server update)') }"
+  exit /b %ERRORLEVEL%
+)
 powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm https://amalgative.com/install-server.ps1))) -Dir '%DIR%'"
-"@
+'@
   [System.IO.File]::WriteAllText((Join-Path $Dir "amalgative-server.cmd"), $WrapperCmd.Replace("`n", "`r`n"))
 
   if ($AutoStart) {

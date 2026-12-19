@@ -196,6 +196,17 @@ export interface DraftSpaceAssetRecord {
   uploadedAt: number;
 }
 
+/** Persisted multi-signer envelope row (Redline 0.9.23+ SignatureRequestEnvelope). */
+export interface SignRequestRow {
+  id: string;
+  ownerKeyHash: string;
+  envelopeJson: string;
+  metaJson?: string;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export class SqliteStore
   implements RoomStore, DraftStore, PermissionStore, PublishedLinkStore, PublishedArtifactStore, SheetHistoryStore, HuddleStore, PlanroomStore, ChatStore
 {
@@ -588,6 +599,16 @@ export class SqliteStore
         PRIMARY KEY (space_id, asset_id)
       );
       CREATE INDEX IF NOT EXISTS idx_draft_assets_sha ON draft_space_assets (sha256);
+      CREATE TABLE IF NOT EXISTS sign_requests (
+        id              TEXT PRIMARY KEY,
+        owner_key_hash  TEXT NOT NULL,
+        envelope_json   TEXT NOT NULL,
+        meta_json       TEXT NOT NULL DEFAULT '{}',
+        status          TEXT NOT NULL,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sign_requests_updated ON sign_requests (updated_at DESC);
       CREATE TABLE IF NOT EXISTS auth_sessions (
         id         TEXT PRIMARY KEY,
         identity   TEXT NOT NULL,
@@ -2293,6 +2314,89 @@ export class SqliteStore
         .run(deletedAt, deletedAt, spaceId);
       return true;
     });
+  }
+
+  // ── Multi-signer envelopes (Redline 0.9.23+) ──────────────────────────────
+  saveSignRequest(row: SignRequestRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO sign_requests (id, owner_key_hash, envelope_json, meta_json, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET
+           owner_key_hash = excluded.owner_key_hash,
+           envelope_json = excluded.envelope_json,
+           meta_json = excluded.meta_json,
+           status = excluded.status,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        row.id,
+        row.ownerKeyHash,
+        row.envelopeJson,
+        row.metaJson ?? "{}",
+        row.status,
+        row.createdAt,
+        row.updatedAt,
+      );
+  }
+
+  getSignRequest(id: string): SignRequestRow | null {
+    const r = this.db
+      .prepare(
+        "SELECT id, owner_key_hash, envelope_json, meta_json, status, created_at, updated_at FROM sign_requests WHERE id = ?",
+      )
+      .get(id) as
+      | {
+          id: string;
+          owner_key_hash: string;
+          envelope_json: string;
+          meta_json: string;
+          status: string;
+          created_at: number;
+          updated_at: number;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      ownerKeyHash: r.owner_key_hash,
+      envelopeJson: r.envelope_json,
+      metaJson: r.meta_json,
+      status: r.status,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  listSignRequests(limit = 200): SignRequestRow[] {
+    const clamped = Math.max(1, Math.min(1000, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        "SELECT id, owner_key_hash, envelope_json, meta_json, status, created_at, updated_at FROM sign_requests ORDER BY updated_at DESC LIMIT ?",
+      )
+      .all(clamped) as {
+      id: string;
+      owner_key_hash: string;
+      envelope_json: string;
+      meta_json: string;
+      status: string;
+      created_at: number;
+      updated_at: number;
+    }[];
+    return rows.map((r) => ({
+      id: r.id,
+      ownerKeyHash: r.owner_key_hash,
+      envelopeJson: r.envelope_json,
+      metaJson: r.meta_json,
+      status: r.status,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  deleteSignRequest(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM sign_requests WHERE id = ?").run(id);
+    return Number(res.changes ?? 0) > 0;
   }
 
   // ── Identity sessions & email challenges (Milestone 4) ─────────────────────

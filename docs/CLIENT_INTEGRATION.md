@@ -56,6 +56,7 @@ Connect to `ws(s)://<host>:<port>`. Send `hello` as the first frame (`packages/p
   - Presenter viewport follow: `POST /huddles/:id/presenter/at` now carries optional `{ docId, page, viewport: { zoom, x, y, fit? } }` broadcast in `huddleState`.
 - **Plan Rooms (`docs/PLANROOM.md`):** Control room `project:<planroomId>` pushes real-time `planroomState` frames whenever files, checkouts, versions, folders, or reviews change; `POST /planrooms/:id/invites` supports `{ email, role, send?, code? }`.
 - **Web PKI CORS Relay (optional):** When `/info` reports `pkiRelay.enabled: true`, route browser OCSP/CRL/AIA/TSA requests through `/pki/{ocsp,crl,aia,tsa}?target=...`.
+- **Multi-Signer Envelopes (`v0.2.12`):** When `/info` reports `signRequests.enabled: true`, persist Redline `0.9.23` `SignatureRequestEnvelope` workflows via `POST /sign-requests` (returns `manageKey`, `shareUrl`, `signerTokens`, `signerUrls`; optional `sendInvites: true` emails eligible signers when SMTP is ready), `GET /sign-requests/:id`, `POST /sign-requests/:id/events` (sequential turn + monotonic status guards), `DELETE /sign-requests/:id`, and the `GET /open/sign` HTML handoff page.
 
 ### 3.2 Amalgative Draft
 - **Delta log branching & `VCOMPACT` checkpoints (`packages/protocol/src/draft.ts`):**

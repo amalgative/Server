@@ -81,6 +81,7 @@ import { handlePlanroomHttp } from "./routes/planroom.ts";
 import { handleDraftSpaceHttp } from "./routes/draftSpace.ts";
 import { handleAdminHttp } from "./routes/admin.ts";
 import { handleMcpHttp } from "./routes/mcp.ts";
+import { handleSignRequests } from "./routes/signRequests.ts";
 
 export interface ServerHandle {
   url: string;
@@ -577,6 +578,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   }
 
   if (ctx.uploads?.handleHttp(req, res, url)) return;
+  if (handleSignRequests(req, res, url, ctx)) return;
   if (p === "/planrooms" || p.startsWith("/planrooms/")) return handlePlanroomHttp(req, res, url, ctx);
   if (p === "/draft-spaces" || p.startsWith("/draft-spaces/")) return handleDraftSpaceHttp(req, res, url, ctx);
 
@@ -830,6 +832,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       pkiRelay: { enabled: !!ctx.config.pkiRelay },
       mdns: { enabled: !!ctx.config.mdns, service: "_amalgative._tcp.local" },
       resumableUploads: { enabled: true, endpoint: "/uploads", maxChunkBytes: MAX_CHUNK_BYTES },
+      signRequests: { enabled: true },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
       ...(ctx.extraCapabilities ? { capabilities: ctx.extraCapabilities } : {}),

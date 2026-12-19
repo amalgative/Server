@@ -5,6 +5,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { WebSocket } from "ws";
+import { PROTOCOL_VERSION, SCHEMA_VERSION } from "@amalgative/protocol";
 import { build as esbuild } from "esbuild";
 import { loadConfig } from "../src/config.ts";
 import { startSelfHostedServer } from "../src/server.ts";
@@ -298,5 +300,130 @@ test("real Redline, Draft, and Sequence client modules interoperate live against
     await server.close();
     await relay.close();
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Sequence Wave C/D live presentation & Pin-Up vote sync relays over resourceCalendar sheetOp", { timeout: 15_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "amed-seq-pres-"));
+  const server = await startSelfHostedServer(
+    loadConfig({
+      AMED_SERVER_HOST: "127.0.0.1",
+      AMED_SERVER_PORT: "0",
+      AMED_DATA_DIR: dir,
+      AMED_ADMIN_TOKEN: "pres-admin-token",
+      AMED_JOIN_CODE: "pres-join",
+      AMED_DEV: "1",
+    }),
+  );
+  const httpUrl = server.url.replace(/^ws/, "http");
+  // Author a workspace permission model so Sequence clients receive full sheet grants
+  // (including resourceCalendar used by Wave C/D live presentation & Pin-Up vote sync).
+  const permRes = await fetch(`${httpUrl}/admin/permissions`, {
+    method: "PUT",
+    headers: { authorization: "Bearer pres-admin-token", "content-type": "application/json" },
+    body: JSON.stringify({
+      assignments: [
+        { id: "a1", principal: { kind: "user", id: "presenter@firm.example" }, role: "owner", scope: "workspace", objectId: "" },
+        { id: "a2", principal: { kind: "user", id: "viewer@firm.example" }, role: "editor", scope: "workspace", objectId: "" },
+      ],
+      groups: [],
+      dynamicViews: [],
+    }),
+  });
+  assert.equal(permRes.status, 200);
+
+  const openWs = async (clientId: string, identity?: string) => {
+    const ws = new WebSocket(server.url);
+    await new Promise<void>((res, rej) => {
+      ws.once("open", () => res());
+      ws.once("error", rej);
+    });
+    const welcome = new Promise<void>((res, rej) => {
+      const t = setTimeout(() => rej(new Error("timeout waiting for welcome")), 5000);
+      ws.on("message", (d) => {
+        const m = JSON.parse(d.toString()) as { t: string; message?: string };
+        if (m.t === "welcome") {
+          clearTimeout(t);
+          res();
+        } else if (m.t === "error") {
+          clearTimeout(t);
+          rej(new Error(m.message || "ws error"));
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        t: "hello",
+        protocol: PROTOCOL_VERSION,
+        schemaVersion: SCHEMA_VERSION,
+        room: "project:studio-pinup",
+        clientId,
+        token: "pres-join",
+        ...(identity ? { identity } : {}),
+        presence: { name: clientId, color: "#08c" },
+      }),
+    );
+    await welcome;
+    return ws;
+  };
+
+  let wsA: WebSocket | null = null;
+  let wsB: WebSocket | null = null;
+  try {
+    wsA = await openWs("presenter", "presenter@firm.example");
+    wsB = await openWs("viewer", "viewer@firm.example");
+
+    const received = new Promise<{ ops: Array<{ kind: string; resourceId?: string; value?: { exceptions?: Array<{ name?: string }> } }> }>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("timeout waiting for relayed sheetOp")), 5000);
+      wsB!.on("message", (d) => {
+        const m = JSON.parse(d.toString()) as { t: string; ops?: Array<{ kind: string; resourceId?: string; value?: { exceptions?: Array<{ name?: string }> } }> };
+        if (m.t === "sheetOp" && m.ops?.some((o) => o.resourceId === "__presentation__")) {
+          clearTimeout(t);
+          resolve({ ops: m.ops });
+        }
+      });
+    });
+
+    const payload = JSON.stringify({
+      presenterId: "presenter",
+      presenterName: "Lead Designer",
+      slideIndex: 2,
+      slideId: "slide-entry",
+      updatedAt: 1700000000000,
+      active: true,
+      votes: { alice: "A", bob: "B", carol: "A" },
+    });
+
+    wsA.send(
+      JSON.stringify({
+        t: "sheetOp",
+        ops: [
+          {
+            kind: "resourceCalendar",
+            sheetId: "studio-pinup",
+            resourceId: "__presentation__",
+            value: {
+              base: null,
+              exceptions: [{ date: "2000-01-01", name: payload, working: true }],
+            },
+            ts: 1,
+            author: "presenter#s1#a1b2c3d4",
+          },
+        ],
+      }),
+    );
+
+    const got = await received;
+    const op = got.ops.find((o) => o.resourceId === "__presentation__");
+    assert.ok(op);
+    assert.equal(op.kind, "resourceCalendar");
+    const decoded = JSON.parse(op.value!.exceptions![0]!.name!) as { slideIndex: number; votes: Record<string, string> };
+    assert.equal(decoded.slideIndex, 2);
+    assert.equal(decoded.votes.alice, "A");
+  } finally {
+    wsA?.close();
+    wsB?.close();
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

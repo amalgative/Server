@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.11"
+  version: "0.2.12"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -503,3 +503,45 @@ paths:
       responses:
         "200":
           description: Saved settings confirmation
+  /sign-requests:
+    get:
+      summary: List multi-signer signature request envelopes (admin only)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Signature request envelopes
+    post:
+      summary: Create a self-hosted multi-signer signature request envelope
+      responses:
+        "201":
+          description: Envelope, manageKey, shareUrl, and signerUrls
+  /sign-requests/{id}:
+    get:
+      summary: Fetch a signature request envelope and eligible signer IDs
+      responses:
+        "200":
+          description: Signature request envelope
+        "404":
+          description: Not found
+    delete:
+      summary: Delete a signature request envelope (manageKey or admin only)
+      responses:
+        "200":
+          description: Deleted
+  /sign-requests/{id}/events:
+    post:
+      summary: Record viewed, signed, or declined signer event with sequential turn and monotonic guards
+      responses:
+        "200":
+          description: Updated envelope
+        "403":
+          description: Invalid signer token or manage key
+        "409":
+          description: Not current signer or status regression
+  /open/sign:
+    get:
+      summary: Self-contained HTML handoff page for Amalgative Redline signing requests
+      responses:
+        "200":
+          description: Handoff HTML page

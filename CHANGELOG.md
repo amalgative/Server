@@ -2,6 +2,13 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.12
+
+### Added
+- **Self-hosted multi-signer signature request envelopes (Redline `0.9.23`):** Added durable SQLite-backed `sign_requests` routes (`POST /sign-requests`, `GET /sign-requests`, `GET /sign-requests/:id`, `POST /sign-requests/:id/events`, `DELETE /sign-requests/:id`) with sequential turn enforcement (`409 not_current_signer`), monotonic status guards (`409 status_regression`), per-signer token authentication, optional SMTP invite emails, webhooks, and the self-contained `GET /open/sign` handoff page. Advertised as `signRequests: { enabled: true }` on `GET /info`.
+- **Protocol & storage `1.0` freeze audit + Wave C/D sync test:** Added `apps/self-hosted/test/protocolFreeze.test.ts` locking `PROTOCOL_VERSION`, `SCHEMA_VERSION`, `SHEET_SCHEMA_VERSION`, `/info`, OpenAPI endpoints, and SQLite durability/backup/offload/GC round-trips, plus a live two-client test in `crossSuite.e2e.test.ts` verifying Sequence Wave C/D `resourceCalendar` presentation & Pin-Up vote sync.
+- **Unified `service` & `update --check` CLI:** Extended `install.sh` and `install.ps1` wrappers with `VERSION` tracking, `amalgative-server update --check`, and `amalgative-server service install|status|restart|uninstall` across Linux (`systemd --user`), macOS (`launchd`), and Windows Scheduled Tasks.
+
 ## 0.2.11
 
 ### Added
