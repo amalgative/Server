@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -425,5 +426,196 @@ test("Sequence Wave C/D live presentation & Pin-Up vote sync relays over resourc
     wsB?.close();
     await server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("real Redline signRequestsClient, Redline resumableUpload, and Draft uploadDraftSpaceAssetResumable run live on v0.2.12", async (t) => {
+  const redlineSignPath = siblingPath("amalgative_redline/src/ipc/signRequestsClient.ts");
+  const redlineResumablePath = siblingPath("amalgative_redline/src/ipc/resumableUpload.ts");
+  const redlineAuthPath = siblingPath("amalgative_redline/src/ipc/serverAuthClient.ts");
+  const draftSpacesPath = siblingPath("amalgative_draft/src/net/draftSpacesClient.ts");
+  const draftAuthPath = siblingPath("amalgative_draft/src/net/serverAuth.ts");
+  const seqInfoPath = siblingPath("amalgative_sequence/src/sync/serverInfo.ts");
+
+  for (const p of [redlineSignPath, redlineResumablePath, redlineAuthPath, draftSpacesPath, draftAuthPath, seqInfoPath]) {
+    if (!existsSync(p)) {
+      return t.skip(`sibling checkout missing (${p})`);
+    }
+  }
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "amed-xsuite-0212-"));
+  const server = await startSelfHostedServer(
+    loadConfig({
+      AMED_SERVER_HOST: "127.0.0.1",
+      AMED_SERVER_PORT: "0",
+      AMED_DATA_DIR: join(tmpDir, "data"),
+      AMED_ADMIN_TOKEN: "xs12-admin",
+      AMED_HOST_CODE: "xs12-host",
+      AMED_DEV: "1",
+    }),
+  );
+
+  try {
+    const httpBase = server.url.replace(/^ws/, "http");
+    const admin = { authorization: "Bearer xs12-admin", "content-type": "application/json" };
+
+    // 1. Real /info checks across all 3 apps
+    const rAuth = await bundleSiblingModule<{
+      fetchServerInfo: (base: string) => Promise<{ ok: true; value: { connectUri?: string; signRequests?: { enabled: boolean }; resumableUploads?: { enabled: boolean } } } | { ok: false; message: string }>;
+    }>(redlineAuthPath, tmpDir, "rAuth12.mjs");
+    const dAuth = await bundleSiblingModule<{
+      fetchServerInfo: (base: string) => Promise<{ connectUri?: string; resumableUploads?: { enabled: boolean } }>;
+    }>(draftAuthPath, tmpDir, "dAuth12.mjs");
+    const sInfo = await bundleSiblingModule<{
+      fetchServerInfo: (base: string) => Promise<{ ok: true; info: { connectUri?: string; signRequests?: { enabled: boolean }; resumableUploads?: { enabled: boolean } } } | { error: string }>;
+    }>(seqInfoPath, tmpDir, "sInfo12.mjs");
+
+    const ri = await rAuth.fetchServerInfo(httpBase);
+    assert.equal(ri.ok, true);
+    if (ri.ok) {
+      assert.ok(String(ri.value.connectUri ?? "").startsWith("amalgative://connect?"));
+      assert.equal(ri.value.signRequests?.enabled, true);
+      assert.equal(ri.value.resumableUploads?.enabled, true);
+    }
+    const di = await dAuth.fetchServerInfo(httpBase);
+    assert.ok(String(di.connectUri ?? "").startsWith("amalgative://connect?"));
+    assert.equal(di.resumableUploads?.enabled, true);
+
+    const si = await sInfo.fetchServerInfo(httpBase);
+    assert.ok("ok" in si && si.ok);
+    assert.ok(String(si.info.connectUri ?? "").startsWith("amalgative://connect?"));
+    assert.equal(si.info.signRequests?.enabled, true);
+    assert.equal(si.info.resumableUploads?.enabled, true);
+
+    // 2. Redline real signRequestsClient.ts
+    const signMod = await bundleSiblingModule<{
+      createServerSignRequest: (input: Record<string, unknown>) => Promise<{
+        ok: true;
+        value: {
+          envelope: { id: string; status: string; signers: { id: string }[] };
+          manageKey: string;
+          signerTokens: Record<string, string>;
+        };
+      } | { ok: false; code: string; message: string }>;
+      fetchServerSignRequest: (server: string, reqId: string) => Promise<{ ok: true; value: { envelope: { status: string } } } | { ok: false; message: string }>;
+      postServerSignRequestEvent: (opts: Record<string, unknown>) => Promise<{ ok: true; value: { envelope: { status: string } } } | { ok: false; code: string; status: number }>;
+      deleteServerSignRequest: (opts: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; message: string }>;
+    }>(redlineSignPath, tmpDir, "rSign12.mjs");
+
+    const cr = await signMod.createServerSignRequest({
+      server: httpBase,
+      title: "Cross-Suite IFC Approval",
+      documentName: "ifc-set.pdf",
+      documentSha256: "a".repeat(64),
+      createdBy: "lead@firm.example",
+      routingOrder: "sequential",
+      hostCode: "xs12-host",
+      signers: [
+        { name: "Alice", email: "alice@firm.example", role: "SE" },
+        { name: "Bob", email: "bob@firm.example", role: "Arch" },
+      ],
+    });
+    if (!cr.ok) assert.fail(cr.message);
+    const reqId = cr.value.envelope.id;
+    const s1 = cr.value.envelope.signers[0]!.id;
+    const s2 = cr.value.envelope.signers[1]!.id;
+
+    const fetched = await signMod.fetchServerSignRequest(httpBase, reqId);
+    assert.equal(fetched.ok, true);
+
+    const ooo = await signMod.postServerSignRequestEvent({
+      server: httpBase,
+      reqId,
+      signerId: s2,
+      action: "signed",
+      token: cr.value.signerTokens[s2],
+    });
+    assert.equal(ooo.ok, false);
+    if (!ooo.ok) assert.equal(ooo.code, "not_current_signer");
+
+    const e1 = await signMod.postServerSignRequestEvent({
+      server: httpBase,
+      reqId,
+      signerId: s1,
+      action: "signed",
+      token: cr.value.signerTokens[s1],
+    });
+    assert.equal(e1.ok, true);
+
+    const e2 = await signMod.postServerSignRequestEvent({
+      server: httpBase,
+      reqId,
+      signerId: s2,
+      action: "signed",
+      token: cr.value.signerTokens[s2],
+      signedSha256: "b".repeat(64),
+    });
+    assert.equal(e2.ok, true);
+    if (e2.ok) assert.equal(e2.value.envelope.status, "completed");
+
+    const del = await signMod.deleteServerSignRequest({ server: httpBase, reqId, manageKey: cr.value.manageKey });
+    assert.equal(del.ok, true);
+
+    // 3. Redline real resumableUpload.ts against Plan Room
+    const prCreateResp = await fetch(`${httpBase}/planrooms`, {
+      method: "POST",
+      headers: admin,
+      body: JSON.stringify({ title: "Resumable PR", identity: "lead@firm.example", hostCode: "xs12-host" }),
+    });
+    assert.equal(prCreateResp.status, 201);
+    const prRes = (await prCreateResp.json()) as { planroomId: string; code: string; hostKey: string };
+    const prJoinResp = await fetch(`${httpBase}/planrooms/join`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: prRes.code, identity: "lead@firm.example", hostKey: prRes.hostKey }),
+    });
+    assert.equal(prJoinResp.status, 200);
+    const prJoin = (await prJoinResp.json()) as { ticket: string };
+    assert.ok(prJoin.ticket);
+
+    const resUp = await bundleSiblingModule<{
+      resumableUpload: (opts: Record<string, unknown>) => Promise<{ kind: string; diagnostics?: { chunkCount: number }; message?: string }>;
+    }>(redlineResumablePath, tmpDir, "rResUp12.mjs");
+
+    const pdfBytes = new Uint8Array(200_000);
+    pdfBytes.set(new TextEncoder().encode("%PDF-1.7\n"), 0);
+    for (let i = 16; i < pdfBytes.length; i += 97) pdfBytes[i] = i % 251;
+    const pdfSha = createHash("sha256").update(pdfBytes).digest("hex");
+
+    const rUpOut = await resUp.resumableUpload({
+      baseUrl: httpBase,
+      bearerToken: prJoin.ticket,
+      target: "planroom",
+      targetId: prRes.planroomId,
+      bytes: pdfBytes,
+      sha256: pdfSha,
+      name: "sheet-a101.pdf",
+      chunkSizeBytes: 64 * 1024,
+    });
+    assert.equal(rUpOut.kind, "completed", rUpOut.message ?? "resumableUpload failed");
+    assert.ok((rUpOut.diagnostics?.chunkCount ?? 0) >= 3);
+
+    // 4. Draft real uploadDraftSpaceAssetResumable against Draft Space
+    const dsMod = await bundleSiblingModule<{
+      createDraftSpace: (s: string, r: Record<string, unknown>) => Promise<{ spaceId: string; code: string; hostKey: string }>;
+      joinDraftSpace: (s: string, r: Record<string, unknown>) => Promise<{ ticket: string }>;
+      uploadDraftSpaceAssetResumable: (s: string, sid: string, t: string, asset: { name: string; bytes: Uint8Array; contentType?: string }) => Promise<{ assetId: string; sha256: string }>;
+      fetchDraftSpaceAsset: (s: string, sid: string, aid: string, t: string) => Promise<{ bytes: Uint8Array }>;
+    }>(draftSpacesPath, tmpDir, "dSpaces12.mjs");
+
+    const ds = await dsMod.createDraftSpace(server.url, { title: "Resumable DS", identity: "lead@firm.example", hostCode: "xs12-host" });
+    const dj = await dsMod.joinDraftSpace(server.url, { code: ds.code, identity: "lead@firm.example", hostKey: ds.hostKey });
+    const xrefBytes = new Uint8Array(120_000).fill(42);
+    const upAsset = await dsMod.uploadDraftSpaceAssetResumable(server.url, ds.spaceId, dj.ticket, {
+      name: "site-xref.dxf",
+      bytes: xrefBytes,
+      contentType: "application/dxf",
+    });
+    const gotAsset = await dsMod.fetchDraftSpaceAsset(server.url, ds.spaceId, upAsset.assetId, dj.ticket);
+    assert.equal(gotAsset.bytes.byteLength, xrefBytes.byteLength);
+    assert.equal(createHash("sha256").update(gotAsset.bytes).digest("hex"), upAsset.sha256);
+  } finally {
+    await server.close();
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });

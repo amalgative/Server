@@ -457,6 +457,7 @@ export function handleSignRequests(req: IncomingMessage, res: ServerResponse, ur
       if (adminOk || (headerKey && safeEqHex(hashSecret(headerKey), row.ownerKeyHash))) {
         ctx.store.deleteSignRequest(id);
         ctx.store.appendAudit({ at: Date.now(), actor: adminOk ? "admin" : "owner", action: "signrequest.deleted", target: id, detail: "deleted" });
+        ctx.webhooks.emit({ actor: adminOk ? "admin" : "manage-key", action: "signrequest.deleted", target: id });
         json(res, 200, { ok: true });
         return true;
       }
@@ -468,6 +469,7 @@ export function handleSignRequests(req: IncomingMessage, res: ServerResponse, ur
         }
         ctx.store.deleteSignRequest(id);
         ctx.store.appendAudit({ at: Date.now(), actor: "owner", action: "signrequest.deleted", target: id, detail: "deleted" });
+        ctx.webhooks.emit({ actor: "manage-key", action: "signrequest.deleted", target: id });
         json(res, 200, { ok: true });
       });
       return true;

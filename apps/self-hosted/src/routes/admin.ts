@@ -198,6 +198,50 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     return true;
   }
 
+  if (p === "/admin/uploads" && req.method === "GET") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    json(res, 200, { uploads: ctx.uploads?.listActive() ?? [] });
+    return true;
+  }
+  const adminUploadDel = /^\/admin\/uploads\/([^/]+)$/.exec(p);
+  if (adminUploadDel && req.method === "DELETE") {
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
+    const id = decodeURIComponent(adminUploadDel[1]!);
+    if (!ctx.uploads?.abort(id)) {
+      json(res, 404, { error: "upload not found" });
+      return true;
+    }
+    ctx.store.appendAudit({ at: Date.now(), actor: access.actor, action: "upload.aborted", target: id, detail: "aborted by admin" });
+    ctx.webhooks.emit({ actor: access.actor, action: "upload.aborted", target: id });
+    json(res, 200, { ok: true });
+    return true;
+  }
+
+  if (p === "/admin/sign-requests" && req.method === "GET") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    const rows = ctx.store.listSignRequests(200);
+    const requests = rows.map((r) => JSON.parse(r.envelopeJson));
+    json(res, 200, { requests });
+    return true;
+  }
+  const adminSignDel = /^\/admin\/sign-requests\/([^/]+)$/.exec(p);
+  if (adminSignDel && req.method === "DELETE") {
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
+    const id = decodeURIComponent(adminSignDel[1]!);
+    const existing = ctx.store.getSignRequest(id);
+    if (!existing) {
+      json(res, 404, { error: "signature request not found" });
+      return true;
+    }
+    ctx.store.deleteSignRequest(id);
+    ctx.store.appendAudit({ at: Date.now(), actor: access.actor, action: "signrequest.deleted", target: id, detail: "deleted by admin" });
+    ctx.webhooks.emit({ actor: access.actor, action: "signrequest.deleted", target: id });
+    json(res, 200, { ok: true });
+    return true;
+  }
+
   const adminHuddle = /^\/admin\/huddles(?:\/(h-[a-z2-7]{16})\/(rekey|delete))?$/.exec(p);
   if (adminHuddle) {
     if (!(req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx))) return true;

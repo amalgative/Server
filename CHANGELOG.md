@@ -2,6 +2,14 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.13
+
+### Added
+- **Admin visibility for Signing Envelopes & Active Resumable Uploads:** Added `GET /admin/sign-requests`, `DELETE /admin/sign-requests/:id`, `GET /admin/uploads`, and `DELETE /admin/uploads/:id` alongside matching `/admin` cards under **Plan Rooms & Draft Spaces** to inspect, copy signer links, delete envelopes, and abort stalled uploads.
+- **Cross-app deep-link handoff (`GET /open/resource`):** Added a self-contained HTML launcher at `/open/resource?kind=...&id=...` generating both universal `amalgative://open` URIs and app-specific protocol links (`amalgative-redline://`, `amalgative-draft://`, `amalgative-sequence://`), advertised as `deepLinks` on `GET /info`.
+- **Expanded outbound webhook events:** Added `draft.push`, `draft.branch`, `signrequest.created`, `signrequest.updated`, `signrequest.completed`, `signrequest.deleted`, and `upload.aborted` to `WEBHOOK_EVENTS` and wired live emission from `ws-host` domain events and admin/envelope routes.
+- **Service CLI polish & fault-injection suite:** Extended `amalgative-server service` across `install.sh` (Linux `systemd` / macOS `launchd` with `bootstrap`/`bootout`) and `install.ps1` (Windows Scheduled Tasks) with `start`, `stop`, and `logs`, and added `apps/self-hosted/test/soakFaults.test.ts`.
+
 ## 0.2.12
 
 ### Added

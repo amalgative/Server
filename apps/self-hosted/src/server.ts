@@ -82,6 +82,7 @@ import { handleDraftSpaceHttp } from "./routes/draftSpace.ts";
 import { handleAdminHttp } from "./routes/admin.ts";
 import { handleMcpHttp } from "./routes/mcp.ts";
 import { handleSignRequests } from "./routes/signRequests.ts";
+import { handleOpenResource } from "./routes/openResource.ts";
 
 export interface ServerHandle {
   url: string;
@@ -418,7 +419,14 @@ export async function startSelfHostedServer(
     onActivity: (room, clientId, kind, context) => {
       if (!planroomIdOfRoom(room)) huddles.onActivity(room, clientId, kind, context);
     },
-    onDomainEvent: extensions?.onRoomEvent,
+    onDomainEvent: (ev) => {
+      if (ev.kind === "draft.push") {
+        webhooks.emit({ actor: ev.actor, action: "draft.push", target: `${ev.roomId}:${ev.branch}`, detail: `${ev.count} deltas` });
+      } else if (ev.kind === "draft.branch") {
+        webhooks.emit({ actor: ev.actor, action: "draft.branch", target: `${ev.roomId}:${ev.branch}` });
+      }
+      extensions?.onRoomEvent?.(ev);
+    },
   });
 
   await new Promise<void>((resolve) => httpServer.listen(config.port, config.host, resolve));
@@ -521,7 +529,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     res.setHeader("vary", "origin");
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
-        "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+        "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
         "access-control-allow-headers": "authorization, content-type",
         "access-control-max-age": "600",
         "content-length": "0",
@@ -561,7 +569,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     res.setHeader("access-control-expose-headers", "etag");
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
-        "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+        "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
         "access-control-allow-headers": "authorization, content-type, if-none-match",
         "access-control-max-age": "600",
         "content-length": "0",
@@ -579,6 +587,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
 
   if (ctx.uploads?.handleHttp(req, res, url)) return;
   if (handleSignRequests(req, res, url, ctx)) return;
+  if (handleOpenResource(req, res, url, ctx)) return;
   if (p === "/planrooms" || p.startsWith("/planrooms/")) return handlePlanroomHttp(req, res, url, ctx);
   if (p === "/draft-spaces" || p.startsWith("/draft-spaces/")) return handleDraftSpaceHttp(req, res, url, ctx);
 
@@ -833,6 +842,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       mdns: { enabled: !!ctx.config.mdns, service: "_amalgative._tcp.local" },
       resumableUploads: { enabled: true, endpoint: "/uploads", maxChunkBytes: MAX_CHUNK_BYTES },
       signRequests: { enabled: true },
+      deepLinks: { enabled: true, openPath: "/open/resource", scheme: "amalgative://open" },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
       ...(ctx.extraCapabilities ? { capabilities: ctx.extraCapabilities } : {}),

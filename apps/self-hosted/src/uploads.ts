@@ -60,9 +60,22 @@ export interface UploadServiceDeps {
   onPlanroomCheckin?: (target: string) => void;
 }
 
+export interface ActiveUploadSummary {
+  uploadId: string;
+  target: UploadTarget;
+  targetId: string;
+  name: string | null;
+  offset: number;
+  totalBytes: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface UploadService {
   handleHttp(req: IncomingMessage, res: ServerResponse, url: URL): boolean;
   sweep(nowMs?: number): number;
+  listActive(nowMs?: number): ActiveUploadSummary[];
+  abort(uploadId: string): boolean;
 }
 
 function hashTicket(authHeader: string | undefined): string | null {
@@ -186,6 +199,29 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
       }
     }
     return removed;
+  }
+
+  function listActive(nowMs = Date.now()): ActiveUploadSummary[] {
+    sweep(nowMs);
+    return [...sessions.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((s) => ({
+        uploadId: s.uploadId,
+        target: s.target,
+        targetId: s.targetId,
+        name: s.name ?? null,
+        offset: s.offset,
+        totalBytes: s.totalBytes,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+      }));
+  }
+
+  function abort(uploadId: string): boolean {
+    if (!UPLOAD_ID_RE.test(uploadId)) return false;
+    if (!sessions.has(uploadId)) return false;
+    removeSession(uploadId);
+    return true;
   }
 
   function authorize(req: IncomingMessage, res: ServerResponse, uploadId: string): UploadSession | null {
@@ -436,5 +472,5 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
     return true;
   }
 
-  return { handleHttp, sweep };
+  return { handleHttp, sweep, listActive, abort };
 }

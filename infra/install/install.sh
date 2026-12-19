@@ -247,9 +247,20 @@ UNIT_EOF
         if [ ! -f "\$UNIT" ]; then echo "Service not installed (run: amalgative-server service install)"; exit 0; fi
         systemctl --user status --no-pager amalgative-server.service || true
         ;;
+      start)
+        systemctl --user start amalgative-server.service
+        echo "Started amalgative-server.service"
+        ;;
+      stop)
+        systemctl --user stop amalgative-server.service
+        echo "Stopped amalgative-server.service"
+        ;;
       restart)
         systemctl --user restart amalgative-server.service
         echo "Restarted amalgative-server.service"
+        ;;
+      logs)
+        journalctl --user -u amalgative-server.service -n 80 --no-pager || true
         ;;
       uninstall)
         systemctl --user disable --now amalgative-server.service >/dev/null 2>&1 || true
@@ -257,7 +268,7 @@ UNIT_EOF
         systemctl --user daemon-reload >/dev/null 2>&1 || true
         echo "Removed amalgative-server.service"
         ;;
-      *) echo "Usage: amalgative-server service [install|status|restart|uninstall]" >&2; exit 2 ;;
+      *) echo "Usage: amalgative-server service [install|start|stop|status|restart|logs|uninstall]" >&2; exit 2 ;;
     esac
   elif [ "\$OS_NAME" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; then
     PLIST="\${HOME}/Library/LaunchAgents/com.amalgative.server.plist"
@@ -276,24 +287,35 @@ UNIT_EOF
   <key>StandardErrorPath</key><string>\$DIR/data/server.err.log</string>
 </dict></plist>
 PLIST_EOF
-        launchctl unload "\$PLIST" >/dev/null 2>&1 || true
-        launchctl load -w "\$PLIST"
+        launchctl bootout "gui/\$(id -u)/com.amalgative.server" >/dev/null 2>&1 || launchctl unload "\$PLIST" >/dev/null 2>&1 || true
+        launchctl bootstrap "gui/\$(id -u)" "\$PLIST" >/dev/null 2>&1 || launchctl load -w "\$PLIST"
         echo "Installed and loaded com.amalgative.server"
         ;;
       status)
         if [ ! -f "\$PLIST" ]; then echo "Service not installed (run: amalgative-server service install)"; exit 0; fi
         launchctl list com.amalgative.server || echo "Service inactive"
         ;;
+      start)
+        launchctl bootstrap "gui/\$(id -u)" "\$PLIST" >/dev/null 2>&1 || launchctl load -w "\$PLIST"
+        echo "Started com.amalgative.server"
+        ;;
+      stop)
+        launchctl bootout "gui/\$(id -u)/com.amalgative.server" >/dev/null 2>&1 || launchctl unload "\$PLIST" >/dev/null 2>&1 || true
+        echo "Stopped com.amalgative.server"
+        ;;
       restart)
         launchctl kickstart -k "gui/\$(id -u)/com.amalgative.server"
         echo "Restarted com.amalgative.server"
         ;;
+      logs)
+        tail -n 80 "\$DIR/data/server.log" "\$DIR/data/server.err.log" 2>/dev/null || echo "No logs yet."
+        ;;
       uninstall)
-        launchctl unload "\$PLIST" >/dev/null 2>&1 || true
+        launchctl bootout "gui/\$(id -u)/com.amalgative.server" >/dev/null 2>&1 || launchctl unload "\$PLIST" >/dev/null 2>&1 || true
         rm -f "\$PLIST"
         echo "Removed com.amalgative.server"
         ;;
-      *) echo "Usage: amalgative-server service [install|status|restart|uninstall]" >&2; exit 2 ;;
+      *) echo "Usage: amalgative-server service [install|start|stop|status|restart|logs|uninstall]" >&2; exit 2 ;;
     esac
   else
     echo "Service manager unavailable on this host (systemd user or launchd required)."

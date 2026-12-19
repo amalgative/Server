@@ -1013,6 +1013,38 @@
           <p class="muted" id="draftSpacesEmpty"></p>
           <p class="msg" id="draftSpacesMsg" role="status"></p>
         </div>
+
+        <div class="card" id="signRequestsCard">
+          <div class="card-head">
+            <h2>Signing Envelopes (Redline) <span class="count" id="signRequestCount"></span></h2>
+            <div class="row">
+              <button class="sm ghost" data-act="refresh-sign-requests">Refresh</button>
+            </div>
+          </div>
+          <p class="lede muted">Multi-signer PDF envelopes tracked by this server (<code>/sign-requests*</code>).</p>
+          <div class="tablewrap"><table>
+            <thead><tr><th>Envelope</th><th>Document</th><th>Routing</th><th>Progress</th><th>Status</th><th></th></tr></thead>
+            <tbody id="signRequestsBody"></tbody>
+          </table></div>
+          <p class="muted" id="signRequestsEmpty"></p>
+          <p class="msg" id="signRequestsMsg" role="status"></p>
+        </div>
+
+        <div class="card" id="uploadsCard">
+          <div class="card-head">
+            <h2>Active Resumable Uploads <span class="count" id="uploadCount"></span></h2>
+            <div class="row">
+              <button class="sm ghost" data-act="refresh-uploads">Refresh</button>
+            </div>
+          </div>
+          <p class="lede muted">In-progress chunked uploads staged on disk under <code>data/uploads/</code>.</p>
+          <div class="tablewrap"><table>
+            <thead><tr><th>File / Target</th><th>Progress</th><th>Expires</th><th></th></tr></thead>
+            <tbody id="uploadsBody"></tbody>
+          </table></div>
+          <p class="muted" id="uploadsEmpty"></p>
+          <p class="msg" id="uploadsMsg" role="status"></p>
+        </div>
       </section>
 
       <!-- Live Rooms & Members -->
@@ -1446,6 +1478,8 @@
     huddles: [],
     planrooms: [],
     draftSpaces: [],
+    signRequests: [],
+    uploads: [],
     hosts: [],
     links: [],
     ownerTokens: [],
@@ -1587,7 +1621,7 @@
     $("autoRefreshBtn").classList.remove("hidden");
     $("inspectorToggleBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadSignRequests(); loadUploads(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
     if (!sseCtrl) startSse();
 
     const acc = s.adminAccess || { kind: "root", actor: "admin" };
@@ -2367,6 +2401,96 @@
         </tr>`;
       }).join("");
     });
+  }
+
+  async function loadSignRequests() {
+    const r = await call("/admin/sign-requests");
+    if (!r.ok) return say("signRequestsMsg", refusal(r, "loading signing envelopes"), "err");
+    lists.signRequests = Array.isArray(r.body && r.body.requests) ? r.body.requests : [];
+    renderSignRequests();
+  }
+
+  function renderSignRequests() {
+    const all = lists.signRequests;
+    renderIf("signRequests", [all], () => {
+      $("signRequestCount").textContent = `(${all.length})`;
+      $("signRequestsEmpty").textContent = all.length ? "" : "No signing envelopes on this server.";
+      $("signRequestsBody").innerHTML = all.map((env) => {
+        const signers = Array.isArray(env.signers) ? env.signers : [];
+        const signed = signers.filter((s) => s.status === "signed").length;
+        const shareUrl = `${location.origin}/open/sign?reqId=${encodeURIComponent(env.id || "")}`;
+        const pillCls = env.status === "completed" ? "open" : "muted";
+        return `<tr>
+          <td><b>${esc(env.title || env.id)}</b><span class="sub"><code>${esc(env.id)}</code></span></td>
+          <td>${esc(env.documentName || "")}</td>
+          <td class="muted">${esc(env.routingOrder || "sequential")}</td>
+          <td>${signed} / ${signers.length} signed</td>
+          <td><span class="state ${pillCls}">${esc(env.status || "sent")}</span></td>
+          <td class="actions">
+            <button class="ghost" data-act="copy-text" data-copy="${esc(shareUrl)}">Copy link</button>
+            <button class="danger" data-act="delete-sign-request" data-id="${esc(env.id)}">Delete</button>
+          </td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function deleteSignRequest(btn, id) {
+    const yes = await confirmStep({
+      title: `Delete signing envelope?`,
+      body: `<p>Remove envelope <code>${esc(id)}</code> permanently. Existing signer links will stop working.</p>`,
+      ok: "Delete envelope",
+      danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await api(`/admin/sign-requests/${encodeURIComponent(id)}`, { method: "DELETE" });
+    btn.disabled = false;
+    if (!r.ok) return say("signRequestsMsg", refusal(r, "deleting envelope"), "err");
+    say("signRequestsMsg", `Deleted envelope ${id}.`, "ok");
+    loadSignRequests();
+  }
+
+  async function loadUploads() {
+    const r = await call("/admin/uploads");
+    if (!r.ok) return say("uploadsMsg", refusal(r, "loading active uploads"), "err");
+    lists.uploads = Array.isArray(r.body && r.body.uploads) ? r.body.uploads : [];
+    renderUploads();
+  }
+
+  function renderUploads() {
+    const all = lists.uploads;
+    renderIf("uploads", [all], () => {
+      $("uploadCount").textContent = `(${all.length})`;
+      $("uploadsEmpty").textContent = all.length ? "" : "No active resumable uploads.";
+      $("uploadsBody").innerHTML = all.map((u) => {
+        const pct = u.totalBytes > 0 ? Math.min(100, Math.round((u.offset / u.totalBytes) * 100)) : 0;
+        return `<tr>
+          <td><b>${esc(u.name || u.uploadId)}</b><span class="sub"><code>${esc(u.uploadId)}</code> · ${esc(u.target)} / ${esc(u.targetId)}</span></td>
+          <td>${fmtBytes(u.offset)} / ${fmtBytes(u.totalBytes)} (${pct}%)</td>
+          <td class="muted">${when(u.expiresAt)}</td>
+          <td class="actions">
+            <button class="danger" data-act="abort-upload" data-id="${esc(u.uploadId)}">Abort</button>
+          </td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function abortUpload(btn, id) {
+    const yes = await confirmStep({
+      title: `Abort staged upload?`,
+      body: `<p>Discard upload <code>${esc(id)}</code> and delete its staged bytes on disk.</p>`,
+      ok: "Abort upload",
+      danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await api(`/admin/uploads/${encodeURIComponent(id)}`, { method: "DELETE" });
+    btn.disabled = false;
+    if (!r.ok) return say("uploadsMsg", refusal(r, "aborting upload"), "err");
+    say("uploadsMsg", `Aborted upload ${id}.`, "ok");
+    loadUploads();
   }
 
   async function loadOwnerTokens() {
@@ -3462,6 +3586,10 @@
         case "delete-planroom": return void remove("planroom", btn, id);
         case "rekey-draftspace": return void rekey("draftspace", btn, id);
         case "delete-draftspace": return void remove("draftspace", btn, id);
+        case "refresh-sign-requests": return void loadSignRequests();
+        case "delete-sign-request": return void deleteSignRequest(btn, id);
+        case "refresh-uploads": return void loadUploads();
+        case "abort-upload": return void abortUpload(btn, id);
         case "issue-owner-token": return void issueOwnerToken(btn);
         case "revoke-owner-token": return void revokeOwnerToken(btn, id);
         case "issue-admin-token": return void issueAdminToken(btn);

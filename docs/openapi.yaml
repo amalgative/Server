@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.12"
+  version: "0.2.13"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -545,3 +545,47 @@ paths:
       responses:
         "200":
           description: Handoff HTML page
+  /open/resource:
+    get:
+      summary: Cross-app deep-link handoff page (`amalgative://open` and app-specific protocol links)
+      responses:
+        "200":
+          description: Handoff HTML page
+        "400":
+          description: Missing or invalid kind/id
+  /admin/uploads:
+    get:
+      summary: List active staged resumable uploads
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Active upload summaries
+  /admin/uploads/{id}:
+    delete:
+      summary: Abort and discard a staged resumable upload
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Aborted
+        "404":
+          description: Upload not found
+  /admin/sign-requests:
+    get:
+      summary: List signature request envelopes (admin)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Signature request envelopes
+  /admin/sign-requests/{id}:
+    delete:
+      summary: Delete a signature request envelope (admin)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Deleted
+        "404":
+          description: Signature request not found
