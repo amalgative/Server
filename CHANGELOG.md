@@ -2,6 +2,16 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.14
+
+### Added & Hardened
+- **Amalgative Mail integration (`X-Amalgative-*` headers, `/me/spaces`, `/mail-shares/`, CalDAV/CardDAV):**
+  - Added CRLF-sanitized `buildAmalgativeHeaders` emitting `X-Amalgative-Kind`, `X-Amalgative-Server`, `X-Amalgative-Open-Uri`, and `X-Amalgative-Resource-Id` on outbound Huddle and Signing Request invite emails.
+  - Added `mail-share` target to resumable `/uploads*` (authenticated by valid `ams_...` session or admin bearer, with 14-day TTL and automatic expiration sweep) and `GET /mail-shares/:id`.
+  - Allowed vouched `ams_...` session authentication on Plan Room and Draft Space attachment uploads (`asRole`) and filtered `GET /me/spaces` so non-admins only see open, hosted, or invited spaces.
+  - Added `sign_request` and `mail_thread` kinds to `GET /open/resource`, allowed optional `documentSha256` on `POST /sign-requests`, and advertised `mailIntegration` on `GET /info`.
+  - Added read-only RFC 6764 `/.well-known/{caldav,carddav}`, `/caldav/team/`, and `/carddav/directory/` endpoints (with `current-user-privilege-set`, `sync-token`, and optional `extraDirectoryMembers` extension hook).
+
 ## 0.2.13
 
 ### Added

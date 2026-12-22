@@ -290,6 +290,31 @@ export interface BuiltMail {
   kind: AnyMailPurpose | "test";
   subject: string;
   text: string;
+  /** Optional structured headers (e.g. `X-Amalgative-*`), CR/LF-sanitized. */
+  headers?: Record<string, string>;
+}
+
+/** Build validated, CR/LF-free `X-Amalgative-*` headers for native client deep-link banners. */
+export function buildAmalgativeHeaders(opts: {
+  kind: "sign_request" | "huddle" | "planroom" | "mention" | "otp";
+  serverUrl?: string | null;
+  openUri?: string | null;
+  resourceId?: string | null;
+}): Record<string, string> {
+  const clean = (v: string): string => v.replace(/[\r\n\0]+/g, " ").trim();
+  const out: Record<string, string> = {
+    "X-Amalgative-Kind": clean(opts.kind),
+  };
+  if (opts.serverUrl && opts.serverUrl.trim()) {
+    out["X-Amalgative-Server"] = clean(opts.serverUrl).replace(/\/+$/, "");
+  }
+  if (opts.openUri && opts.openUri.trim()) {
+    out["X-Amalgative-Open-Uri"] = clean(opts.openUri);
+  }
+  if (opts.resourceId && opts.resourceId.trim()) {
+    out["X-Amalgative-Resource-Id"] = clean(opts.resourceId);
+  }
+  return out;
 }
 export type Built = { ok: true; mail: BuiltMail } | { ok: false; error: string };
 
@@ -345,7 +370,17 @@ export function buildInvite(i: InviteInput): Built {
     "",
     `Redline must be on a network that can reach ${new URL(i.publicUrl).host}. If it cannot connect, ask ${host}.`,
   ];
-  return { ok: true, mail: { kind: "invite", subject: oneLine(`Invitation: ${title}`), text: lines.join("\n") } };
+  const base = i.publicUrl.replace(/\/+$/, "");
+  const openUri = `amalgative://open?${new URLSearchParams({ server: base, kind: "huddle", code: i.code }).toString()}`;
+  return {
+    ok: true,
+    mail: {
+      kind: "invite",
+      subject: oneLine(`Invitation: ${title}`),
+      text: lines.join("\n"),
+      headers: buildAmalgativeHeaders({ kind: "huddle", serverUrl: base, openUri }),
+    },
+  };
 }
 
 /** Plan Room invite email — same safety guarantees as `buildInvite`. */
@@ -364,7 +399,17 @@ export function buildPlanroomInvite(i: InviteInput): Built {
     "",
     `Redline must be on a network that can reach ${new URL(i.publicUrl).host}. If it cannot connect, ask ${host}.`,
   ];
-  return { ok: true, mail: { kind: "invite", subject: oneLine(`Plan Room Invitation: ${title}`), text: lines.join("\n") } };
+  const base = i.publicUrl.replace(/\/+$/, "");
+  const openUri = `amalgative://open?${new URLSearchParams({ server: base, kind: "planroom", code: i.code }).toString()}`;
+  return {
+    ok: true,
+    mail: {
+      kind: "invite",
+      subject: oneLine(`Plan Room Invitation: ${title}`),
+      text: lines.join("\n"),
+      headers: buildAmalgativeHeaders({ kind: "planroom", serverUrl: base, openUri }),
+    },
+  };
 }
 
 export const VERIFICATION_CODE_TTL_MS = 10 * 60_000;
@@ -445,7 +490,17 @@ export function buildReopened(i: ReopenedInput): Built {
     "",
     `Round ${i.round - 1}'s downloads stay as they were.`,
   ].join("\n");
-  return { ok: true, mail: { kind: "reopened", subject: oneLine(`Reopened (round ${i.round}): ${title}`), text } };
+  const base = i.publicUrl.replace(/\/+$/, "");
+  const openUri = `amalgative://open?${new URLSearchParams({ server: base, kind: "huddle", code: i.code }).toString()}`;
+  return {
+    ok: true,
+    mail: {
+      kind: "reopened",
+      subject: oneLine(`Reopened (round ${i.round}): ${title}`),
+      text,
+      headers: buildAmalgativeHeaders({ kind: "huddle", serverUrl: base, openUri }),
+    },
+  };
 }
 
 /** To the host, 3 days before purge (§A8). No link, so no `AMED_PUBLIC_URL` needed. */
@@ -466,7 +521,13 @@ export type SendResult = { ok: true } | { ok: false; reason: "off" | "refused" |
 
 /** What the mailer needs from a transport. `nodemailer`'s by default; a fake in tests. */
 export interface MailTransport {
-  sendMail(m: { from: string; to: string; subject: string; text: string }): Promise<{ rejected?: unknown[] | undefined }>;
+  sendMail(m: {
+    from: string;
+    to: string;
+    subject: string;
+    text: string;
+    headers?: Record<string, string>;
+  }): Promise<{ rejected?: unknown[] | undefined }>;
 }
 
 export interface Mailer {
@@ -482,7 +543,7 @@ export interface Mailer {
 }
 
 /** Sign-in 6-digit OTP and optional one-click magic link email. */
-export function buildSignInMail(i: { code: string; magicUrl?: string | null; expiresMinutes: number }): BuiltMail {
+export function buildSignInMail(i: { code: string; magicUrl?: string | null; expiresMinutes: number; serverUrl?: string | null }): BuiltMail {
   const lines = [
     `Your Amalgative sign-in code is: ${oneLine(i.code)}`,
     "",
@@ -496,6 +557,10 @@ export function buildSignInMail(i: { code: string; magicUrl?: string | null; exp
     kind: "signIn",
     subject: "Your Amalgative sign-in code",
     text: lines.join("\n"),
+    headers: buildAmalgativeHeaders({
+      kind: "otp",
+      serverUrl: i.serverUrl ?? null,
+    }),
   };
 }
 
@@ -546,7 +611,13 @@ export function createMailer(config: MailConfig, deps: { transport?: (s: SmtpSet
          header (mutation-measured 2026-09-23 — a second guard here was never reachable).
          `mail.test.ts` pins that property of the dependency; the builders flatten too,
          because their text is also the copyable fallback where nodemailer is not involved. */
-      const info = await transport.sendMail({ from, to, subject: mail.subject, text: mail.text });
+      const info = await transport.sendMail({
+        from,
+        to,
+        subject: mail.subject,
+        text: mail.text,
+        ...(mail.headers && Object.keys(mail.headers).length > 0 ? { headers: mail.headers } : {}),
+      });
       if (info.rejected && info.rejected.length) return { ok: false, reason: "failed", error: "the mail server refused the recipient" };
       return { ok: true };
     } catch (e) {

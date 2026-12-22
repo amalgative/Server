@@ -56,6 +56,7 @@ export interface HttpCtx {
   pkiRelayHandler: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>) | null;
   extraCapabilities?: Record<string, unknown>;
   handleExtraHttp?: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean) | null;
+  extraDirectoryMembers?: () => Promise<Array<{ id: string; role: string; handle?: string | null }>>;
   logBuffer?: LogBuffer;
   adminEvents?: AdminEventBus;
   uploads?: UploadService;

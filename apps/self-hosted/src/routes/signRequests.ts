@@ -11,7 +11,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hashSecret } from "@amalgative/protocol";
-import { mayMail } from "../mail.ts";
+import { buildAmalgativeHeaders, mayMail } from "../mail.ts";
 import { HTML_SECURITY_HEADERS, isAdmin, isAdminOperator, json, readBody, type HttpCtx } from "./httpUtils.ts";
 
 export type SignerAction = "viewed" | "signed" | "declined";
@@ -156,9 +156,31 @@ async function mailSignerInvite(
     `Open to review and sign:`,
     signerUrl,
   ].join("\n");
+  const serverBase = (() => {
+    try {
+      return new URL(signerUrl).origin;
+    } catch {
+      return "";
+    }
+  })();
+  const openUri = `amalgative://open?${new URLSearchParams({
+    ...(serverBase ? { server: serverBase } : {}),
+    kind: "sign_request",
+    id: env.id,
+  }).toString()}`;
   const res = await ctx.mailer.send({
     permit: permit.permit,
-    mail: { kind: "invite", subject, text },
+    mail: {
+      kind: "invite",
+      subject,
+      text,
+      headers: buildAmalgativeHeaders({
+        kind: "sign_request",
+        serverUrl: serverBase || null,
+        openUri,
+        resourceId: env.id,
+      }),
+    },
   });
   return res.ok ? { sent: true } : { sent: false, reason: res.reason };
 }
@@ -290,7 +312,8 @@ export function handleSignRequests(req: IncomingMessage, res: ServerResponse, ur
           }
           const title = typeof body.title === "string" ? body.title.trim() : "";
           const documentName = typeof body.documentName === "string" ? body.documentName.trim() : "";
-          const documentSha256 = typeof body.documentSha256 === "string" ? body.documentSha256.trim().toLowerCase() : "";
+          const rawSha = typeof body.documentSha256 === "string" ? body.documentSha256.trim().toLowerCase() : "";
+          const documentSha256 = rawSha || "0".repeat(64);
           const createdBy = typeof body.createdBy === "string" ? body.createdBy.trim() : "";
           const routingOrder: RoutingOrder = body.routingOrder === "parallel" ? "parallel" : "sequential";
           const rawSigners = Array.isArray(body.signers) ? body.signers : [];

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.13"
+  version: "0.2.14"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -589,3 +589,52 @@ paths:
           description: Deleted
         "404":
           description: Signature request not found
+  /me/spaces:
+    get:
+      summary: List Plan Rooms and Draft Spaces accessible to the caller's vouched session or admin token
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Accessible Plan Rooms and Draft Spaces
+        "401":
+          description: Unauthorized
+  /mail-shares/{id}:
+    get:
+      summary: Download an uploaded large-attachment mail share (expires after 14 days)
+      responses:
+        "200":
+          description: Attachment bytes
+        "404":
+          description: Not found
+        "410":
+          description: Share link expired
+  /.well-known/caldav:
+    get:
+      summary: RFC 6764 CalDAV discovery endpoint (PROPFIND)
+      responses:
+        "207":
+          description: Multi-Status pointing to /caldav/principal/
+  /.well-known/carddav:
+    get:
+      summary: RFC 6764 CardDAV discovery endpoint (PROPFIND)
+      responses:
+        "207":
+          description: Multi-Status pointing to /carddav/principal/
+  /caldav/team/:
+    get:
+      summary: Read-only team CalDAV collection (PROPFIND, REPORT, GET)
+      security:
+        - SessionBearer: []
+      responses:
+        "207":
+          description: Multi-Status calendar events
+  /carddav/directory/:
+    get:
+      summary: Read-only workspace CardDAV directory (PROPFIND, REPORT, GET)
+      security:
+        - SessionBearer: []
+      responses:
+        "207":
+          description: Multi-Status vCard contacts

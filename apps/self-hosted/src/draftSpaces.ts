@@ -91,6 +91,8 @@ export interface DraftSpaceServiceDeps {
     discardWhere(pred: (roomId: string) => boolean, message: string, code?: ErrorCode): string[];
     kick(roomId: string, clientId: string): boolean;
   };
+  /** Optional vouched `ams_...` session verifier so Mail/clients can upload using session tokens. */
+  resolveSession?: (rawToken: string) => { identity: string } | null;
 }
 
 export type DraftSpaceReply = { status: number; body: unknown };
@@ -140,6 +142,26 @@ export function createDraftSpaceService(deps: DraftSpaceServiceDeps) {
     | { ok: false; reply: DraftSpaceReply }
   > {
     const raw = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+    if (raw.startsWith("ams_") && deps.resolveSession) {
+      const sess = deps.resolveSession(raw);
+      if (!sess) return { ok: false, reply: { status: 401, body: { reason: "invalid session" } } };
+      const space = deps.store.getDraftSpace(spaceId);
+      if (!space) return { ok: false, reply: { status: 404, body: { reason: "no such Draft Space" } } };
+      if (space.state === "deleted") {
+        return { ok: false, reply: { status: 410, body: { reason: "deleted", deletedAt: space.deletedAt ?? null } } };
+      }
+      const id = normaliseIdentity(sess.identity);
+      const role = currentRole(space, id, id === space.host);
+      if (!role) return { ok: false, reply: { status: 403, body: { reason: "you are not in this Draft Space" } } };
+      if (!mayTakeDraftSpace(role, action)) {
+        return { ok: false, reply: { status: 403, body: { reason: `your role (${role}) cannot do that` } } };
+      }
+      return {
+        ok: true,
+        claims: { kind: "draft-space", v: 1, spaceId: space.id, identity: id, role, exp: now() + 60_000 },
+        space,
+      };
+    }
     const parsed = checkDraftSpaceTicket(deps.secret, raw, now());
     if (!parsed.ok) return { ok: false, reply: { status: 401, body: { reason: parsed.reason } } };
     if (parsed.claims.spaceId !== spaceId) {

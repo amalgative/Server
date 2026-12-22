@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/self-hosted",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "private": true,
   "type": "module",
   "description": "Self-hosted Amalgative collaboration server (Apache-2.0 open source).",

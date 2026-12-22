@@ -174,6 +174,8 @@ export interface PlanroomServiceDeps {
   links?: { store: PublishedLinkStore; workspaceId: string };
   /** `AMED_PUBLIC_URL`, validated. Present: a minted link comes back as a full URL too. */
   publicUrl?: string | null;
+  /** Optional vouched `ams_...` session verifier so Mail/clients can upload using session tokens. */
+  resolveSession?: (rawToken: string) => { identity: string } | null;
   /**
    * Huddle creation, for "start a Huddle from these files" (§64.4) — the Huddle service's
    * own `create`, so a Huddle started here obeys every rule a Huddle started anywhere does.
@@ -280,9 +282,24 @@ export function createPlanroomService(deps: PlanroomServiceDeps) {
     return p.mode === "open" ? p.openRole : null;
   }
 
-  /** The ticket on an HTTP call, for THIS Plan Room, with the role re-resolved. */
+  /** The ticket (or vouched `ams_...` session) on an HTTP call, for THIS Plan Room, with the role re-resolved. */
   async function asRole(authorization: string | undefined, planroomId: string, action: PlanroomAction): Promise<{ ok: true; claims: PlanroomTicketClaims; p: PlanroomRecord } | { ok: false; reply: Reply }> {
-    const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
+    const token = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+    if (token.startsWith("ams_") && deps.resolveSession) {
+      const sess = deps.resolveSession(token);
+      if (!sess) return { ok: false, reply: { status: 401, body: { reason: "invalid session" } } };
+      const p = await deps.store.getPlanroom(planroomId);
+      if (!p || p.state === "deleted") return { ok: false, reply: { status: 410, body: { reason: "deleted" } } };
+      const id = normaliseIdentity(sess.identity);
+      const role = await currentRole(p, id, id === p.host);
+      if (!role) return { ok: false, reply: { status: 403, body: { reason: "you are not in this Plan Room" } } };
+      if (!mayTakePlanroom(role, action)) return { ok: false, reply: { status: 403, body: { reason: `your role in this Plan Room (${role}) cannot do that` } } };
+      return {
+        ok: true,
+        claims: { kind: "planroom", v: 1, planroomId: p.id, identity: id, role, exp: now() + 60_000 },
+        p,
+      };
+    }
     const t = checkPlanroomTicket(deps.secret, token, now());
     if (!t.ok) return { ok: false, reply: { status: 401, body: { reason: t.reason } } };
     /* ⚠ A ticket is for ONE Plan Room. */

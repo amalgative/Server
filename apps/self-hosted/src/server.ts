@@ -43,7 +43,7 @@ import {
 } from "@amalgative/protocol";
 import { resolveGrant } from "@amalgative/protocol";
 import { loadConfig, type SelfHostedConfig } from "./config.ts";
-import { createAuthService } from "./auth.ts";
+import { createAuthService, type AuthService } from "./auth.ts";
 import { createWebhookService, type ServerDomainEventListener } from "./webhooks.ts";
 import { formatPrometheusMetrics, logLine, runScheduledBackup } from "./ops.ts";
 import { resolveBootLicense, LicenseError, BUILD_POLICY, betaStatusLine } from "./license.ts";
@@ -78,6 +78,7 @@ import {
 } from "./routes/httpUtils.ts";
 import { handleAuthHttp } from "./routes/auth.ts";
 import { handlePlanroomHttp } from "./routes/planroom.ts";
+import { handleDavAndSpaces } from "./routes/dav.ts";
 import { handleDraftSpaceHttp } from "./routes/draftSpace.ts";
 import { handleAdminHttp } from "./routes/admin.ts";
 import { handleMcpHttp } from "./routes/mcp.ts";
@@ -99,6 +100,7 @@ export interface SelfHostedExtensions {
   onServerEvent?: ServerDomainEventListener;
   extraCapabilities?: Record<string, unknown>;
   handleExtraHttp?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean;
+  extraDirectoryMembers?: () => Promise<Array<{ id: string; role: string; handle?: string | null }>>;
 }
 
 /** Build + start the server under Apache-2.0 (no license key required). */
@@ -180,6 +182,12 @@ export async function startSelfHostedServer(
 
   const secret = loadOrCreateHuddleSecret(config.dataDir);
   let planroomsRef: PlanroomService | null = null;
+  let authRef: AuthService | null = null;
+  const resolveVouchedSession = (rawToken: string): { identity: string } | null => {
+    if (!authRef) return null;
+    const sv = authRef.verifySession(rawToken);
+    return sv.kind === "valid" ? { identity: sv.session.identity } : null;
+  };
   const huddles = createHuddleService({
     onFinished: (huddleId) => {
       planroomsRef?.attachFinished(huddleId);
@@ -203,11 +211,19 @@ export async function startSelfHostedServer(
     publicUrl: mailSettings.config.publicUrl,
     huddles: { create: (raw, opts) => huddles.create(raw, opts) },
     mailer,
+    resolveSession: resolveVouchedSession,
   });
   planroomsRef = planrooms;
-  const draftSpaces = createDraftSpaceService({ store, secret, hostCode: config.hostCode ?? "", rooms: manager });
+  const draftSpaces = createDraftSpaceService({
+    store,
+    secret,
+    hostCode: config.hostCode ?? "",
+    rooms: manager,
+    resolveSession: resolveVouchedSession,
+  });
   const uploads = createUploadService({
     dataDir: config.dataDir,
+    publicUrl: config.publicUrl ?? null,
     maxPdfMb: config.maxPdfMb ?? 250,
     checkStorageQuota: (incomingBytes) => {
       const capMb = config.maxStorageMb ?? 0;
@@ -221,6 +237,15 @@ export async function startSelfHostedServer(
     planrooms,
     draftSpaces,
     onPlanroomCheckin: (target) => webhooks.emit({ actor: "planroom", action: "planroom.checkin", target }),
+    authorizeMailShare: (req) => {
+      const hdr = req.headers.authorization;
+      const m = typeof hdr === "string" ? /^Bearer\s+(.+)$/i.exec(hdr.trim()) : null;
+      const tok = m ? m[1]!.trim() : "";
+      if (!tok) return false;
+      if (config.adminToken && tok === config.adminToken) return true;
+      if (store.findActiveScopedToken(hashSecret(tok), config.workspaceId, "admin-ops")) return true;
+      return tok.startsWith("ams_") && resolveVouchedSession(tok) !== null;
+    },
   });
 
   const stopPlanroomRetention = planrooms.startRetention();
@@ -367,6 +392,7 @@ export async function startSelfHostedServer(
     claimsMapper: extensions?.claimsMapper,
   });
   emitLog("info", NAME, `auth: ${auth.statusLine()}`);
+  authRef = auth;
   const handler = (req: IncomingMessage, res: ServerResponse) =>
     handleHttp(req, res, {
       manager,
@@ -394,6 +420,7 @@ export async function startSelfHostedServer(
       pkiRelayHandler,
       extraCapabilities: extensions?.extraCapabilities,
       handleExtraHttp: extensions?.handleExtraHttp ?? null,
+      extraDirectoryMembers: extensions?.extraDirectoryMembers,
       logBuffer,
       adminEvents,
       uploads,
@@ -586,6 +613,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   }
 
   if (ctx.uploads?.handleHttp(req, res, url)) return;
+  if (handleDavAndSpaces(req, res, url, ctx)) return;
   if (handleSignRequests(req, res, url, ctx)) return;
   if (handleOpenResource(req, res, url, ctx)) return;
   if (p === "/planrooms" || p.startsWith("/planrooms/")) return handlePlanroomHttp(req, res, url, ctx);
@@ -843,6 +871,13 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       resumableUploads: { enabled: true, endpoint: "/uploads", maxChunkBytes: MAX_CHUNK_BYTES },
       signRequests: { enabled: true },
       deepLinks: { enabled: true, openPath: "/open/resource", scheme: "amalgative://open" },
+      mailIntegration: {
+        enabled: true,
+        caldavPath: "/caldav/team/",
+        carddavPath: "/carddav/directory/",
+        spacesPath: "/me/spaces",
+        mailShares: true,
+      },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
       ...(ctx.extraCapabilities ? { capabilities: ctx.extraCapabilities } : {}),

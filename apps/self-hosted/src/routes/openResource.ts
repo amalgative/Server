@@ -9,13 +9,15 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HTML_SECURITY_HEADERS, type HttpCtx } from "./httpUtils.ts";
 
-export type OpenResourceKind = "planroom" | "huddle" | "draft_space" | "sequence_room";
+export type OpenResourceKind = "planroom" | "huddle" | "draft_space" | "sequence_room" | "sign_request" | "mail_thread";
 
 const KIND_META: Record<OpenResourceKind, { app: string; scheme: string; label: string }> = {
   planroom: { app: "Amalgative Redline", scheme: "amalgative-redline://open", label: "Plan Room" },
   huddle: { app: "Amalgative Redline", scheme: "amalgative-redline://open", label: "Huddle" },
   draft_space: { app: "Amalgative Draft", scheme: "amalgative-draft://open", label: "Draft Space" },
   sequence_room: { app: "Amalgative Sequence", scheme: "amalgative-sequence://open", label: "Sequence Schedule" },
+  sign_request: { app: "Amalgative Redline", scheme: "amalgative-redline://sign", label: "Signing Request" },
+  mail_thread: { app: "Amalgative Mail", scheme: "amalgative-mail://open", label: "Email Thread" },
 };
 
 function escHtml(s: string): string {

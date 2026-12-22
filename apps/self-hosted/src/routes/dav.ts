@@ -1,0 +1,523 @@
+/**
+ * Read-only CalDAV (`/caldav/`), CardDAV (`/carddav/`), and `GET /me/spaces`
+ * endpoints so Amalgative Mail's native `lm-caldav` / `lm-carddav` sync clients
+ * and attachment-saving / offload pickers work out of the box.
+ */
+
+import { createHash } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAdmin, json, type HttpCtx } from "./httpUtils.ts";
+
+function xmlEscape(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function icalEscape(s: string): string {
+  return s
+    .replace(/\\/g, "\\\\")
+    .replace(/\r?\n/g, "\\n")
+    .replace(/,/g, "\\,")
+    .replace(/;/g, "\\;");
+}
+
+function vcardEscape(s: string): string {
+  return s
+    .replace(/\\/g, "\\\\")
+    .replace(/\r?\n/g, "\\n")
+    .replace(/,/g, "\\,")
+    .replace(/;/g, "\\;");
+}
+
+function formatIcalUtc(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+}
+
+function etagFor(content: string): string {
+  return `"${createHash("sha256").update(content, "utf8").digest("hex").slice(0, 16)}"`;
+}
+
+function authenticate(req: IncomingMessage, ctx: HttpCtx): { identity: string; isAdmin: boolean } | null {
+  if (isAdmin(req, ctx)) return { identity: "admin", isAdmin: true };
+  const hdr = req.headers.authorization;
+  if (!hdr) return null;
+  let token = "";
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(hdr.trim());
+  if (bearerMatch) {
+    token = bearerMatch[1]!.trim();
+  } else {
+    const basicMatch = /^Basic\s+(.+)$/i.exec(hdr.trim());
+    if (basicMatch) {
+      const decoded = Buffer.from(basicMatch[1]!.trim(), "base64").toString("utf8");
+      const sep = decoded.indexOf(":");
+      if (sep >= 0) {
+        const user = decoded.slice(0, sep);
+        const pass = decoded.slice(sep + 1);
+        token = pass.startsWith("ams_") ? pass : user.startsWith("ams_") ? user : "";
+      }
+    }
+  }
+  if (!token.startsWith("ams_")) return null;
+  const sv = ctx.auth.verifySession(token);
+  if (sv.kind !== "valid") return null;
+  if (ctx.config.allowlistOnly && !ctx.store.getMember(sv.session.identity)) return null;
+  return { identity: sv.session.identity, isAdmin: false };
+}
+
+interface DavResource {
+  href: string;
+  etag: string;
+  contentType: string;
+  body: string;
+  displayName: string;
+}
+
+async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
+  const out: DavResource[] = [];
+  const huddles = await ctx.store.listHuddles();
+  for (const h of huddles) {
+    if (h.state === "purged") continue;
+    const startMs = h.purgeAt ?? h.createdAt;
+    const endMs = startMs + 60 * 60_000;
+    const uid = `amalgative-huddle-${h.id}@amalgative`;
+    const summary = h.purgeAt ? `Huddle purge: ${h.title}` : `Huddle: ${h.title}`;
+    const body = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Amalgative Server//CalDAV//EN",
+      "BEGIN:VEVENT",
+      `UID:${uid}`,
+      `DTSTAMP:${formatIcalUtc(h.updatedAt ?? h.createdAt)}`,
+      `DTSTART:${formatIcalUtc(startMs)}`,
+      `DTEND:${formatIcalUtc(endMs)}`,
+      `SUMMARY:${icalEscape(summary)}`,
+      `DESCRIPTION:${icalEscape(`State: ${h.state}, Host: ${h.host}`)}`,
+      "END:VEVENT",
+      "END:VCALENDAR",
+      "",
+    ].join("\r\n");
+    out.push({
+      href: `/caldav/team/${encodeURIComponent(uid)}.ics`,
+      etag: etagFor(body),
+      contentType: "text/calendar; charset=utf-8",
+      body,
+      displayName: summary,
+    });
+  }
+
+  const signReqs = ctx.store.listSignRequests(200);
+  for (const sr of signReqs) {
+    let title = `Signing request ${sr.id}`;
+    let status = sr.status;
+    let dueMs = sr.updatedAt;
+    try {
+      const env = JSON.parse(sr.envelopeJson) as { title?: string; status?: string; expiresAt?: number };
+      if (env.title) title = `Sign: ${env.title}`;
+      if (env.status) status = env.status;
+      if (typeof env.expiresAt === "number" && env.expiresAt > 0) dueMs = env.expiresAt;
+    } catch {
+      /* keep fallback */
+    }
+    const uid = `amalgative-sign-${sr.id}@amalgative`;
+    const body = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Amalgative Server//CalDAV//EN",
+      "BEGIN:VEVENT",
+      `UID:${uid}`,
+      `DTSTAMP:${formatIcalUtc(sr.updatedAt)}`,
+      `DTSTART:${formatIcalUtc(dueMs)}`,
+      `DTEND:${formatIcalUtc(dueMs + 30 * 60_000)}`,
+      `SUMMARY:${icalEscape(title)}`,
+      `DESCRIPTION:${icalEscape(`Signing envelope status: ${status}`)}`,
+      "END:VEVENT",
+      "END:VCALENDAR",
+      "",
+    ].join("\r\n");
+    out.push({
+      href: `/caldav/team/${encodeURIComponent(uid)}.ics`,
+      etag: etagFor(body),
+      contentType: "text/calendar; charset=utf-8",
+      body,
+      displayName: title,
+    });
+  }
+  return out;
+}
+
+async function buildDirectoryResources(ctx: HttpCtx): Promise<DavResource[]> {
+  const byEmail = new Map<string, { id: string; role: string; handle?: string | null }>();
+  for (const m of ctx.store.listMembers()) {
+    byEmail.set(m.id.toLowerCase(), { id: m.id, role: m.role });
+  }
+  if (ctx.extraDirectoryMembers) {
+    try {
+      for (const m of await ctx.extraDirectoryMembers()) {
+        const key = m.id.toLowerCase();
+        if (!byEmail.has(key)) byEmail.set(key, m);
+      }
+    } catch {
+      /* keep local directory if extension fails */
+    }
+  }
+  return [...byEmail.values()].map((m) => {
+    const uid = `amalgative-member-${createHash("sha256").update(m.id.toLowerCase()).digest("hex").slice(0, 16)}`;
+    const fn = m.handle && m.handle.trim() ? m.handle.trim() : m.id;
+    const isEmail = m.id.includes("@");
+    const body = [
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      `UID:${uid}`,
+      `FN:${vcardEscape(fn)}`,
+      ...(isEmail ? [`EMAIL:${vcardEscape(m.id)}`] : []),
+      `NOTE:${vcardEscape(`Amalgative workspace member (${m.role})`)}`,
+      "END:VCARD",
+      "",
+    ].join("\r\n");
+    return {
+      href: `/carddav/directory/${encodeURIComponent(uid)}.vcf`,
+      etag: etagFor(body),
+      contentType: "text/vcard; charset=utf-8",
+      body,
+      displayName: fn,
+    };
+  });
+}
+
+function sendMultiStatus(res: ServerResponse, xml: string): void {
+  const buf = Buffer.from(xml, "utf8");
+  res.writeHead(207, {
+    "content-type": "application/xml; charset=utf-8",
+    "content-length": String(buf.byteLength),
+    "cache-control": "private, no-store",
+  });
+  res.end(buf);
+}
+
+function renderCollectionXml(opts: {
+  collectionHref: string;
+  displayName: string;
+  resourceTypeXml: string;
+  items: DavResource[];
+  depth: string;
+  includeDataTag: "calendar-data" | "address-data" | null;
+}): string {
+  const ctag = etagFor(opts.items.map((i) => i.etag).join(","));
+  const syncToken = `amalgative-sync-${ctag.replace(/"/g, "")}`;
+  const parts: string[] = [
+    `<?xml version="1.0" encoding="utf-8"?>`,
+    `<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:CS="http://calendarserver.org/ns/">`,
+    `<D:response>`,
+    `<D:href>${xmlEscape(opts.collectionHref)}</D:href>`,
+    `<D:propstat><D:prop>`,
+    `<D:displayname>${xmlEscape(opts.displayName)}</D:displayname>`,
+    `<D:resourcetype>${opts.resourceTypeXml}</D:resourcetype>`,
+    `<D:current-user-privilege-set><D:privilege><D:read/></D:privilege></D:current-user-privilege-set>`,
+    `<D:sync-token>${xmlEscape(syncToken)}</D:sync-token>`,
+    `<CS:getctag>${xmlEscape(ctag)}</CS:getctag>`,
+    `<D:getetag>${xmlEscape(ctag)}</D:getetag>`,
+    `</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>`,
+    `</D:response>`,
+  ];
+  if (opts.depth !== "0") {
+    for (const item of opts.items) {
+      const dataNode =
+        opts.includeDataTag === "calendar-data"
+          ? `<C:calendar-data>${xmlEscape(item.body)}</C:calendar-data>`
+          : opts.includeDataTag === "address-data"
+            ? `<A:address-data>${xmlEscape(item.body)}</A:address-data>`
+            : "";
+      parts.push(
+        `<D:response>`,
+        `<D:href>${xmlEscape(item.href)}</D:href>`,
+        `<D:propstat><D:prop>`,
+        `<D:displayname>${xmlEscape(item.displayName)}</D:displayname>`,
+        `<D:getetag>${xmlEscape(item.etag)}</D:getetag>`,
+        `<D:getcontenttype>${xmlEscape(item.contentType)}</D:getcontenttype>`,
+        dataNode,
+        `</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>`,
+        `</D:response>`,
+      );
+    }
+  }
+  parts.push(`</D:multistatus>`);
+  return parts.join("");
+}
+
+function renderReportXml(
+  items: DavResource[],
+  dataTag: "calendar-data" | "address-data",
+): string {
+  const ctag = etagFor(items.map((i) => i.etag).join(","));
+  const syncToken = `amalgative-sync-${ctag.replace(/"/g, "")}`;
+  const parts: string[] = [
+    `<?xml version="1.0" encoding="utf-8"?>`,
+    `<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:A="urn:ietf:params:xml:ns:carddav">`,
+  ];
+  for (const item of items) {
+    const dataNode =
+      dataTag === "calendar-data"
+        ? `<C:calendar-data>${xmlEscape(item.body)}</C:calendar-data>`
+        : `<A:address-data>${xmlEscape(item.body)}</A:address-data>`;
+    parts.push(
+      `<D:response>`,
+      `<D:href>${xmlEscape(item.href)}</D:href>`,
+      `<D:propstat><D:prop>`,
+      `<D:getetag>${xmlEscape(item.etag)}</D:getetag>`,
+      dataNode,
+      `</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>`,
+      `</D:response>`,
+    );
+  }
+  parts.push(`<D:sync-token>${xmlEscape(syncToken)}</D:sync-token>`);
+  parts.push(`</D:multistatus>`);
+  return parts.join("");
+}
+
+function sendPrincipalXml(res: ServerResponse, href: string, principalHref: string): void {
+  sendMultiStatus(
+    res,
+    `<?xml version="1.0" encoding="utf-8"?>` +
+      `<D:multistatus xmlns:D="DAV:">` +
+      `<D:response><D:href>${xmlEscape(href)}</D:href><D:propstat><D:prop>` +
+      `<D:current-user-principal><D:href>${xmlEscape(principalHref)}</D:href></D:current-user-principal>` +
+      `</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>` +
+      `</D:multistatus>`,
+  );
+}
+
+function sendHomeSetXml(res: ServerResponse, principalHref: string, tag: "C:calendar-home-set" | "A:addressbook-home-set", homeHref: string): void {
+  sendMultiStatus(
+    res,
+    `<?xml version="1.0" encoding="utf-8"?>` +
+      `<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:A="urn:ietf:params:xml:ns:carddav">` +
+      `<D:response><D:href>${xmlEscape(principalHref)}</D:href><D:propstat><D:prop>` +
+      `<${tag}><D:href>${xmlEscape(homeHref)}</D:href></${tag}>` +
+      `</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>` +
+      `</D:multistatus>`,
+  );
+}
+
+export function handleDavAndSpaces(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): boolean {
+  const p = url.pathname;
+
+  if (p === "/me/spaces" && req.method === "GET") {
+    const caller = authenticate(req, ctx);
+    if (!caller) {
+      json(res, 401, { error: "unauthorized" });
+      return true;
+    }
+    const idLower = caller.identity.toLowerCase();
+    void (async () => {
+      const planrooms: Array<{ id: string; name: string; role: string }> = [];
+      for (const pr of await ctx.store.listPlanrooms()) {
+        if (pr.state === "deleted") continue;
+        if (caller.isAdmin) {
+          planrooms.push({ id: pr.id, name: pr.title, role: "admin" });
+          continue;
+        }
+        if (pr.host.toLowerCase() === idLower) {
+          planrooms.push({ id: pr.id, name: pr.title, role: "owner" });
+          continue;
+        }
+        const invites = await ctx.store.listPlanroomInvites(pr.id);
+        const inv = invites.find((i) => i.email.toLowerCase() === idLower);
+        if (inv) {
+          planrooms.push({ id: pr.id, name: pr.title, role: inv.role });
+        } else if (pr.mode === "open") {
+          planrooms.push({ id: pr.id, name: pr.title, role: pr.openRole });
+        }
+      }
+      const draftSpaces: Array<{ id: string; name: string; role: string }> = [];
+      for (const ds of ctx.store.listDraftSpaces()) {
+        if (ds.state === "deleted") continue;
+        if (caller.isAdmin) {
+          draftSpaces.push({ id: ds.id, name: ds.title, role: "admin" });
+          continue;
+        }
+        if (ds.host.toLowerCase() === idLower) {
+          draftSpaces.push({ id: ds.id, name: ds.title, role: "owner" });
+          continue;
+        }
+        const invites = ctx.store.listDraftSpaceInvites(ds.id);
+        const inv = invites.find((i) => i.email.toLowerCase() === idLower);
+        if (inv) {
+          draftSpaces.push({ id: ds.id, name: ds.title, role: inv.role });
+        } else if (ds.mode === "open") {
+          draftSpaces.push({ id: ds.id, name: ds.title, role: ds.openRole });
+        }
+      }
+      json(res, 200, { identity: caller.identity, planrooms, draftSpaces });
+    })().catch(() => {
+      if (!res.headersSent) json(res, 500, { error: "internal" });
+    });
+    return true;
+  }
+
+  const isWellKnownCal = p === "/.well-known/caldav";
+  const isWellKnownCard = p === "/.well-known/carddav";
+  const isCal = isWellKnownCal || p === "/caldav" || p.startsWith("/caldav/");
+  const isCard = isWellKnownCard || p === "/carddav" || p.startsWith("/carddav/");
+  if (!isCal && !isCard) return false;
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      allow: "OPTIONS, PROPFIND, REPORT, GET",
+      dav: isCal ? "1, 2, calendar-access" : "1, 2, addressbook",
+      "content-length": "0",
+    });
+    res.end();
+    return true;
+  }
+
+  const caller = authenticate(req, ctx);
+  if (!caller) {
+    res.writeHead(401, {
+      "www-authenticate": 'Basic realm="Amalgative DAV", Bearer realm="Amalgative"',
+      "content-type": "application/json",
+    });
+    res.end(JSON.stringify({ error: "unauthorized" }));
+    return true;
+  }
+
+  const method = (req.method || "GET").toUpperCase();
+  const depth = typeof req.headers.depth === "string" ? req.headers.depth.trim() : "1";
+
+  if (isWellKnownCal && method === "PROPFIND") {
+    req.resume();
+    sendPrincipalXml(res, "/.well-known/caldav", "/caldav/principal/");
+    return true;
+  }
+  if (isWellKnownCard && method === "PROPFIND") {
+    req.resume();
+    sendPrincipalXml(res, "/.well-known/carddav", "/carddav/principal/");
+    return true;
+  }
+  if ((p === "/caldav/principal" || p === "/caldav/principal/") && method === "PROPFIND") {
+    req.resume();
+    sendHomeSetXml(res, "/caldav/principal/", "C:calendar-home-set", "/caldav/");
+    return true;
+  }
+  if ((p === "/carddav/principal" || p === "/carddav/principal/") && method === "PROPFIND") {
+    req.resume();
+    sendHomeSetXml(res, "/carddav/principal/", "A:addressbook-home-set", "/carddav/");
+    return true;
+  }
+
+  if (isCal) {
+    void (async () => {
+      const items = await buildCalendarResources(ctx);
+      if (method === "GET") {
+        const hit = items.find((i) => i.href === p || decodeURIComponent(i.href) === decodeURIComponent(p));
+        if (!hit) return json(res, 404, { error: "event not found" });
+        const buf = Buffer.from(hit.body, "utf8");
+        res.writeHead(200, {
+          "content-type": hit.contentType,
+          "content-length": String(buf.byteLength),
+          etag: hit.etag,
+        });
+        res.end(buf);
+        return;
+      }
+      if (method === "PROPFIND") {
+        req.resume();
+        if (p === "/caldav" || p === "/caldav/") {
+          sendMultiStatus(
+            res,
+            renderCollectionXml({
+              collectionHref: "/caldav/team/",
+              displayName: "Amalgative Team Calendar",
+              resourceTypeXml: "<D:collection/><C:calendar/>",
+              items: [],
+              depth: "0",
+              includeDataTag: null,
+            }),
+          );
+          return;
+        }
+        sendMultiStatus(
+          res,
+          renderCollectionXml({
+            collectionHref: "/caldav/team/",
+            displayName: "Amalgative Team Calendar",
+            resourceTypeXml: "<D:collection/><C:calendar/>",
+            items,
+            depth,
+            includeDataTag: null,
+          }),
+        );
+        return;
+      }
+      if (method === "REPORT") {
+        req.resume();
+        sendMultiStatus(res, renderReportXml(items, "calendar-data"));
+        return;
+      }
+      json(res, 405, { error: "read-only CalDAV collection" });
+    })().catch(() => {
+      if (!res.headersSent) json(res, 500, { error: "internal" });
+    });
+    return true;
+  }
+
+  // CardDAV
+  void (async () => {
+    const items = await buildDirectoryResources(ctx);
+    if (method === "GET") {
+      const hit = items.find((i) => i.href === p || decodeURIComponent(i.href) === decodeURIComponent(p));
+      if (!hit) return json(res, 404, { error: "contact not found" });
+      const buf = Buffer.from(hit.body, "utf8");
+      res.writeHead(200, {
+        "content-type": hit.contentType,
+        "content-length": String(buf.byteLength),
+        etag: hit.etag,
+      });
+      res.end(buf);
+      return;
+    }
+    if (method === "PROPFIND") {
+      req.resume();
+      if (p === "/carddav" || p === "/carddav/") {
+        sendMultiStatus(
+          res,
+          renderCollectionXml({
+            collectionHref: "/carddav/directory/",
+            displayName: "Amalgative Directory",
+            resourceTypeXml: "<D:collection/><A:addressbook/>",
+            items: [],
+            depth: "0",
+            includeDataTag: null,
+          }),
+        );
+        return;
+      }
+      sendMultiStatus(
+        res,
+        renderCollectionXml({
+          collectionHref: "/carddav/directory/",
+          displayName: "Amalgative Directory",
+          resourceTypeXml: "<D:collection/><A:addressbook/>",
+          items,
+          depth,
+          includeDataTag: null,
+        }),
+      );
+      return;
+    }
+    if (method === "REPORT") {
+      req.resume();
+      sendMultiStatus(res, renderReportXml(items, "address-data"));
+      return;
+    }
+    json(res, 405, { error: "read-only CardDAV collection" });
+  })().catch(() => {
+    if (!res.headersSent) json(res, 500, { error: "internal" });
+  });
+  return true;
+}
