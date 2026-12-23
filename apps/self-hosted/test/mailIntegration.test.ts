@@ -173,14 +173,29 @@ test("mail-share chunked upload, download, /me/spaces, /caldav/, and /carddav/ w
     assert.equal(dlRes.headers.get("x-content-type-options"), "nosniff");
     assert.equal(Buffer.from(await dlRes.arrayBuffer()).toString("utf8"), payload.toString("utf8"));
 
-    // /me/spaces
+    // Admin mail-share listing & revocation
+    const adminSharesRes = await fetch(`${base}/admin/mail-shares`, { headers: adminHdr });
+    assert.equal(adminSharesRes.status, 200);
+    const adminShares = (await adminSharesRes.json()) as { shares: Array<{ shareId: string; name: string; sizeBytes: number }> };
+    assert.ok(adminShares.shares.some((s) => s.shareId === share.shareId && s.name === "Drawing Set.pdf"));
+
+    const revokeRes = await fetch(`${base}/admin/mail-shares/${share.shareId}`, { method: "DELETE", headers: adminHdr });
+    assert.equal(revokeRes.status, 200);
+    const dlAfterRevoke = await fetch(`${base}/mail-shares/${share.shareId}`);
+    assert.equal(dlAfterRevoke.status, 404);
+    const revokeAgain = await fetch(`${base}/admin/mail-shares/${share.shareId}`, { method: "DELETE", headers: adminHdr });
+    assert.equal(revokeAgain.status, 404);
+    assert.equal(((await revokeAgain.json()) as { error?: string }).error, "mail share not found");
+
+    // /me/spaces returns planrooms, draftSpaces, AND flat spaces array (Sequence v0.9.40 compatibility)
     const spacesRes = await fetch(`${base}/me/spaces`, {
       headers: { authorization: "Bearer mail-int-admin" },
     });
     assert.equal(spacesRes.status, 200);
-    const spaces = (await spacesRes.json()) as { planrooms: unknown[]; draftSpaces: unknown[] };
+    const spaces = (await spacesRes.json()) as { planrooms: unknown[]; draftSpaces: unknown[]; spaces: unknown[] };
     assert.ok(Array.isArray(spaces.planrooms));
     assert.ok(Array.isArray(spaces.draftSpaces));
+    assert.ok(Array.isArray(spaces.spaces));
 
     // /caldav/ OPTIONS + PROPFIND + REPORT
     const calOpt = await fetch(`${base}/caldav/team/`, { method: "OPTIONS" });
@@ -271,6 +286,95 @@ test("mail-share chunked upload, download, /me/spaces, /caldav/, and /carddav/ w
     assert.match(openMail, /amalgative-mail:\/\/open\?/);
   } finally {
     await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Sequence schedule milestones & deadlines export to /caldav/team/ VEVENTs with Basic __bearer__ auth", async () => {
+  const { SqliteStore } = await import("@amalgative/storage");
+  const dir = mkdtempSync(join(tmpdir(), "amed-mail-seq-cal-"));
+  const dbPath = join(dir, "rooms.db");
+  const store = new SqliteStore(dbPath);
+  await store.saveSnapshot("proj-alpha/sched1", {
+    room: "proj-alpha/sched1",
+    clock: 1,
+    markups: {},
+    layers: {},
+    sheet: {
+      "sheet-main": {
+        rows: [
+          { kind: "row", sheetId: "sheet-main", rowId: "r1", parentId: null, order: "a", ts: 1, author: "alice" },
+          { kind: "row", sheetId: "sheet-main", rowId: "r2", parentId: null, order: "b", ts: 1, author: "alice" },
+        ],
+        columns: [
+          { kind: "column", sheetId: "sheet-main", columnId: "c-name", value: { name: "Task Name", system: "name" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-start", value: { name: "Start", system: "start" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-finish", value: { name: "Finish", system: "finish" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-dur", value: { name: "Duration", system: "duration" }, ts: 1, author: "alice" },
+        ],
+        cells: [
+          { kind: "cell", sheetId: "sheet-main", rowId: "r1", columnId: "c-name", value: "Permit Submittal", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r1", columnId: "c-start", value: "2026-12-30", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r1", columnId: "c-finish", value: "2026-12-30", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r1", columnId: "c-dur", value: 0, ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r2", columnId: "c-name", value: "Foundation Pour", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r2", columnId: "c-start", value: "2027-01-05", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r2", columnId: "c-finish", value: "2027-01-08", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r2", columnId: "c-dur", value: 3, ts: 1, author: "alice" },
+        ],
+        derivedColumnIds: [],
+      },
+    },
+  });
+  await store.close();
+
+  const smtp = await fakeSmtpRelay();
+  const server = await startSelfHostedServer({
+    ...baseConfig(dir),
+    smtpUrl: smtp.url,
+    mailFrom: "Amalgative <noreply@firm.example>",
+    authMode: "optional",
+    authEmail: true,
+  });
+  const base = server.url.replace(/^ws/, "http");
+  try {
+    const start = (await (
+      await fetch(`${base}/auth/email/start`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "pm@firm.example" }),
+      })
+    ).json()) as { challengeId: string };
+    const mail = [...smtp.got].reverse().find((m) => m.to.some((t) => t.includes("pm@firm.example")));
+    assert.ok(mail);
+    const code = /Your Amalgative sign-in code is:\s*(\d{6})/.exec(mail.data)![1]!;
+    const { token } = (await (
+      await fetch(`${base}/auth/email/verify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ challengeId: start.challengeId, email: "pm@firm.example", code }),
+      })
+    ).json()) as { token: string };
+
+    // Match lamb-mail dav_sync.rs Basic "__bearer__:<token>" encoding
+    const basicAuth = `Basic ${Buffer.from(`__bearer__:${token}`).toString("base64")}`;
+    const rep = await fetch(`${base}/caldav/team/`, {
+      method: "REPORT",
+      headers: { authorization: basicAuth },
+    });
+    assert.equal(rep.status, 207);
+    const xml = await rep.text();
+    assert.ok(xml.includes("BEGIN:VEVENT"));
+    assert.ok(xml.includes("SUMMARY:Milestone: Permit Submittal"));
+    assert.ok(xml.includes("DTSTART;VALUE=DATE:20261230"));
+    assert.ok(xml.includes("DTEND;VALUE=DATE:20261231"));
+    assert.ok(xml.includes("SUMMARY:Schedule: Foundation Pour"));
+    assert.ok(xml.includes("DTSTART;VALUE=DATE:20270105"));
+    assert.ok(xml.includes("DTEND;VALUE=DATE:20270109"));
+    assert.ok(xml.includes("amalgative-seq-"));
+  } finally {
+    await server.close();
+    await smtp.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

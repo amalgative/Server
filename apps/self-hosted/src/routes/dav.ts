@@ -78,6 +78,39 @@ interface DavResource {
   displayName: string;
 }
 
+function parseSequenceDate(val: unknown): { allDay: boolean; ms: number; dateStr?: string } | null {
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (dateOnly) {
+      const y = Number(dateOnly[1]);
+      const m = Number(dateOnly[2]);
+      const d = Number(dateOnly[3]);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return { allDay: true, ms: Date.UTC(y, m - 1, d), dateStr: `${dateOnly[1]}${dateOnly[2]}${dateOnly[3]}` };
+      }
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 946684800000) {
+      return { allDay: false, ms: parsed };
+    }
+    return null;
+  }
+  if (typeof val === "number" && Number.isFinite(val) && val > 946684800000) {
+    return { allDay: false, ms: val };
+  }
+  return null;
+}
+
+function nextIcalDate(dateStr: string): string {
+  const y = Number(dateStr.slice(0, 4));
+  const m = Number(dateStr.slice(4, 6));
+  const d = Number(dateStr.slice(6, 8));
+  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}${pad(dt.getUTCMonth() + 1)}${pad(dt.getUTCDate())}`;
+}
+
 async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
   const out: DavResource[] = [];
   const huddles = await ctx.store.listHuddles();
@@ -147,6 +180,139 @@ async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
       body,
       displayName: title,
     });
+  }
+
+  // Export Sequence schedule milestones and deadlines from persisted sheet snapshots
+  const MAX_SEQ_EVENTS = 200;
+  let seqCount = 0;
+  const sheetRooms = ctx.store.listSheetRoomsSummary().slice(0, 50);
+  for (const summary of sheetRooms) {
+    if (seqCount >= MAX_SEQ_EVENTS) break;
+    const snap = await ctx.store.loadSnapshot(summary.roomId);
+    if (!snap?.sheet) continue;
+    for (const [sheetId, sheetState] of Object.entries(snap.sheet)) {
+      if (seqCount >= MAX_SEQ_EVENTS) break;
+      let titleCol: string | null = null;
+      let startCol: string | null = null;
+      let finishCol: string | null = null;
+      let durationCol: string | null = null;
+      let milestoneCol: string | null = null;
+
+      for (const colOp of sheetState.columns ?? []) {
+        if (!colOp.value || typeof colOp.value !== "object") continue;
+        const v = colOp.value as { system?: unknown; name?: unknown };
+        const sys = typeof v.system === "string" ? v.system : "";
+        const name = typeof v.name === "string" ? v.name.trim() : "";
+        const cid = colOp.columnId;
+        if (!titleCol && (sys === "name" || sys === "task" || sys === "title" || /^(task|name|title|milestone|activity)$/i.test(name) || /^(name|title|task)$/i.test(cid))) {
+          titleCol = cid;
+        }
+        if (!startCol && (sys === "start" || /^(start|begin)/i.test(name) || /^(start|begin)/i.test(cid))) {
+          startCol = cid;
+        }
+        if (!finishCol && (sys === "finish" || /^(finish|end|due|deadline|target)/i.test(name) || /^(finish|end|due|deadline|target)/i.test(cid))) {
+          finishCol = cid;
+        }
+        if (!durationCol && (sys === "duration" || /^duration$/i.test(name) || /^duration$/i.test(cid))) {
+          durationCol = cid;
+        }
+        if (!milestoneCol && (sys === "milestone" || /^milestone$/i.test(name) || /^milestone$/i.test(cid))) {
+          milestoneCol = cid;
+        }
+      }
+      // Fallback heuristics when column definitions are omitted
+      if (!titleCol) {
+        const c = sheetState.cells.find((x) => /^(name|title|task)$/i.test(x.columnId));
+        if (c) titleCol = c.columnId;
+      }
+      if (!startCol) {
+        const c = sheetState.cells.find((x) => /^(start|begin)/i.test(x.columnId));
+        if (c) startCol = c.columnId;
+      }
+      if (!finishCol) {
+        const c = sheetState.cells.find((x) => /^(finish|end|due|deadline|target)/i.test(x.columnId));
+        if (c) finishCol = c.columnId;
+      }
+      if (!durationCol) {
+        const c = sheetState.cells.find((x) => /^duration$/i.test(x.columnId));
+        if (c) durationCol = c.columnId;
+      }
+      if (!milestoneCol) {
+        const c = sheetState.cells.find((x) => /^milestone$/i.test(x.columnId));
+        if (c) milestoneCol = c.columnId;
+      }
+
+      const cellsByRow = new Map<string, Map<string, unknown>>();
+      for (const cell of sheetState.cells) {
+        let rm = cellsByRow.get(cell.rowId);
+        if (!rm) {
+          rm = new Map();
+          cellsByRow.set(cell.rowId, rm);
+        }
+        rm.set(cell.columnId, cell.value);
+      }
+
+      for (const row of sheetState.rows) {
+        if (seqCount >= MAX_SEQ_EVENTS) break;
+        const rm = cellsByRow.get(row.rowId);
+        if (!rm) continue;
+        const startParsed = startCol ? parseSequenceDate(rm.get(startCol)) : null;
+        const finishParsed = finishCol ? parseSequenceDate(rm.get(finishCol)) : null;
+        if (!startParsed && !finishParsed) continue;
+
+        const rawTitle = titleCol ? rm.get(titleCol) : null;
+        const label = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim() : row.rowId;
+        const durationVal = durationCol ? rm.get(durationCol) : undefined;
+        const milestoneVal = milestoneCol ? rm.get(milestoneCol) : undefined;
+        const isMilestone =
+          milestoneVal === true ||
+          durationVal === 0 ||
+          (startParsed && finishParsed && startParsed.allDay && finishParsed.allDay && startParsed.dateStr === finishParsed.dateStr) ||
+          (!startParsed && Boolean(finishParsed));
+
+        const summaryText = `${isMilestone ? "Milestone" : "Schedule"}: ${label}`;
+        const uidHash = createHash("sha256").update(`${summary.roomId}:${sheetId}:${row.rowId}`).digest("hex").slice(0, 16);
+        const uid = `amalgative-seq-${uidHash}@amalgative`;
+
+        let dtStartLine: string;
+        let dtEndLine: string;
+        if ((startParsed?.allDay ?? finishParsed?.allDay) === true) {
+          const sDate = (startParsed ?? finishParsed)!.dateStr!;
+          const eDate = (finishParsed ?? startParsed)!.dateStr!;
+          dtStartLine = `DTSTART;VALUE=DATE:${isMilestone ? eDate : sDate}`;
+          dtEndLine = `DTEND;VALUE=DATE:${nextIcalDate(eDate)}`;
+        } else {
+          const sMs = (startParsed ?? finishParsed)!.ms;
+          const eMs = finishParsed && finishParsed.ms > sMs ? finishParsed.ms : sMs + 60 * 60_000;
+          dtStartLine = `DTSTART:${formatIcalUtc(sMs)}`;
+          dtEndLine = `DTEND:${formatIcalUtc(eMs)}`;
+        }
+
+        const body = [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//Amalgative Server//CalDAV//EN",
+          "BEGIN:VEVENT",
+          `UID:${uid}`,
+          `DTSTAMP:${formatIcalUtc(summary.updatedAt || Date.now())}`,
+          dtStartLine,
+          dtEndLine,
+          `SUMMARY:${icalEscape(summaryText)}`,
+          `DESCRIPTION:${icalEscape(`Sequence schedule (${summary.roomId} / ${sheetId})`)}`,
+          "END:VEVENT",
+          "END:VCALENDAR",
+          "",
+        ].join("\r\n");
+        out.push({
+          href: `/caldav/team/${encodeURIComponent(uid)}.ics`,
+          etag: etagFor(body),
+          contentType: "text/calendar; charset=utf-8",
+          body,
+          displayName: summaryText,
+        });
+        seqCount += 1;
+      }
+    }
   }
   return out;
 }
@@ -353,7 +519,11 @@ export function handleDavAndSpaces(req: IncomingMessage, res: ServerResponse, ur
           draftSpaces.push({ id: ds.id, name: ds.title, role: ds.openRole });
         }
       }
-      json(res, 200, { identity: caller.identity, planrooms, draftSpaces });
+      const spaces = [
+        ...planrooms.map((x) => ({ id: x.id, kind: "planroom", label: x.name, role: x.role })),
+        ...draftSpaces.map((x) => ({ id: x.id, kind: "draft_space", label: x.name, role: x.role })),
+      ];
+      json(res, 200, { identity: caller.identity, planrooms, draftSpaces, spaces });
     })().catch(() => {
       if (!res.headersSent) json(res, 500, { error: "internal" });
     });

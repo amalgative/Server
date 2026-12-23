@@ -189,7 +189,7 @@ test("⚠⚠ every /admin route the admin page calls exists, with the method it 
   const page = readFileSync(new URL("../src/admin.html", import.meta.url), "utf8");
   const calls = [...page.matchAll(/\b(?:api|call)\(\s*(["`])(\/admin[^"`]*)\1\s*(?:,\s*\{\s*method:\s*"([A-Z]+)")?/g)].map((m) => ({
     /* A placeholder id of the right SHAPE, so the route's own pattern matches it. */
-    path: m[2]!.replace(/\$\{[^}]*\}/g, "ID").replace("/admin/huddles/ID", "/admin/huddles/h-aaaaaaaaaaaaaaaa").replace("/admin/planrooms/ID", "/admin/planrooms/pr-aaaaaaaaaaaaaaaa").replace("/admin/draft-spaces/ID", "/admin/draft-spaces/dr-aaaaaaaaaaaaaaaa").replace("/admin/sign-requests/ID", "/admin/sign-requests/sr_000000000000").replace("/admin/uploads/ID", "/admin/uploads/upl_00000000000000000000"),
+    path: m[2]!.replace(/\$\{[^}]*\}/g, "ID").replace("/admin/huddles/ID", "/admin/huddles/h-aaaaaaaaaaaaaaaa").replace("/admin/planrooms/ID", "/admin/planrooms/pr-aaaaaaaaaaaaaaaa").replace("/admin/draft-spaces/ID", "/admin/draft-spaces/dr-aaaaaaaaaaaaaaaa").replace("/admin/sign-requests/ID", "/admin/sign-requests/sr_000000000000").replace("/admin/uploads/ID", "/admin/uploads/upl_00000000000000000000").replace("/admin/mail-shares/ID", "/admin/mail-shares/ms_00000000000000000000"),
     method: m[3] ?? "GET",
   }));
   const paths = new Set(calls.map((c) => `${c.method} ${c.path}`));

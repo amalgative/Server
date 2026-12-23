@@ -1045,6 +1045,22 @@
           <p class="muted" id="uploadsEmpty"></p>
           <p class="msg" id="uploadsMsg" role="status"></p>
         </div>
+
+        <div class="card" id="mailSharesCard">
+          <div class="card-head">
+            <h2>Mail Shares <span class="count" id="mailShareCount"></span></h2>
+            <div class="row">
+              <button class="sm ghost" data-act="refresh-mail-shares">Refresh</button>
+            </div>
+          </div>
+          <p class="lede muted">Large attachment links uploaded via Amalgative Mail (<code>data/mail-shares/</code>, 14-day TTL).</p>
+          <div class="tablewrap"><table>
+            <thead><tr><th>Filename</th><th>Size</th><th>Expires</th><th>Link</th><th></th></tr></thead>
+            <tbody id="mailSharesBody"></tbody>
+          </table></div>
+          <p class="muted" id="mailSharesEmpty"></p>
+          <p class="msg" id="mailSharesMsg" role="status"></p>
+        </div>
       </section>
 
       <!-- Live Rooms & Members -->
@@ -1480,6 +1496,7 @@
     draftSpaces: [],
     signRequests: [],
     uploads: [],
+    mailShares: [],
     hosts: [],
     links: [],
     ownerTokens: [],
@@ -1621,7 +1638,7 @@
     $("autoRefreshBtn").classList.remove("hidden");
     $("inspectorToggleBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadSignRequests(); loadUploads(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadSignRequests(); loadUploads(); loadMailShares(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
     if (!sseCtrl) startSse();
 
     const acc = s.adminAccess || { kind: "root", actor: "admin" };
@@ -2491,6 +2508,49 @@
     if (!r.ok) return say("uploadsMsg", refusal(r, "aborting upload"), "err");
     say("uploadsMsg", `Aborted upload ${id}.`, "ok");
     loadUploads();
+  }
+
+  async function loadMailShares() {
+    const r = await call("/admin/mail-shares");
+    if (!r.ok) return say("mailSharesMsg", refusal(r, "loading mail shares"), "err");
+    lists.mailShares = Array.isArray(r.body && r.body.shares) ? r.body.shares : [];
+    renderMailShares();
+  }
+
+  function renderMailShares() {
+    const all = lists.mailShares;
+    renderIf("mailShares", [all], () => {
+      $("mailShareCount").textContent = `(${all.length})`;
+      $("mailSharesEmpty").textContent = all.length ? "" : "No active mail shares.";
+      $("mailSharesBody").innerHTML = all.map((s) => {
+        const dlUrl = `${location.origin}/mail-shares/${encodeURIComponent(s.shareId)}`;
+        return `<tr>
+          <td><b>${esc(s.name || s.shareId)}</b><span class="sub"><code>${esc(s.shareId)}</code></span></td>
+          <td>${fmtBytes(s.sizeBytes)}</td>
+          <td class="muted">${when(s.expiresAt)}</td>
+          <td><button class="sm ghost" data-act="copy-text" data-copy="${esc(dlUrl)}">Copy URL</button></td>
+          <td class="actions">
+            <button class="danger" data-act="revoke-mail-share" data-id="${esc(s.shareId)}">Revoke</button>
+          </td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function revokeMailShare(btn, id) {
+    const yes = await confirmStep({
+      title: `Revoke mail share?`,
+      body: `<p>Delete share <code>${esc(id)}</code> and its stored attachment bytes. Existing download links will return 404.</p>`,
+      ok: "Revoke share",
+      danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await api(`/admin/mail-shares/${encodeURIComponent(id)}`, { method: "DELETE" });
+    btn.disabled = false;
+    if (!r.ok) return say("mailSharesMsg", refusal(r, "revoking mail share"), "err");
+    say("mailSharesMsg", `Revoked mail share ${id}.`, "ok");
+    loadMailShares();
   }
 
   async function loadOwnerTokens() {
@@ -3590,6 +3650,8 @@
         case "delete-sign-request": return void deleteSignRequest(btn, id);
         case "refresh-uploads": return void loadUploads();
         case "abort-upload": return void abortUpload(btn, id);
+        case "refresh-mail-shares": return void loadMailShares();
+        case "revoke-mail-share": return void revokeMailShare(btn, id);
         case "issue-owner-token": return void issueOwnerToken(btn);
         case "revoke-owner-token": return void revokeOwnerToken(btn, id);
         case "issue-admin-token": return void issueAdminToken(btn);

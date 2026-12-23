@@ -614,6 +614,39 @@ test("real Redline signRequestsClient, Redline resumableUpload, and Draft upload
     const gotAsset = await dsMod.fetchDraftSpaceAsset(server.url, ds.spaceId, upAsset.assetId, dj.ticket);
     assert.equal(gotAsset.bytes.byteLength, xrefBytes.byteLength);
     assert.equal(createHash("sha256").update(gotAsset.bytes).digest("hex"), upAsset.sha256);
+
+    // 5. Redline v0.9.29 & Sequence v0.9.40 fetchMySpaces + Redline mail-share resumableUpload
+    const rlSpacesMod = await bundleSiblingModule<{
+      fetchMySpaces: (b: string, t: string) => Promise<{ ok: true; value: { planrooms: Array<{ id: string }>; draftSpaces: Array<{ id: string }> } } | { ok: false; message: string }>;
+    }>(redlineAuthPath, tmpDir, "rAuth15.mjs");
+    const rlSpaces = await rlSpacesMod.fetchMySpaces(httpBase, "xs12-admin");
+    assert.equal(rlSpaces.ok, true);
+    if (rlSpaces.ok) {
+      assert.ok(rlSpaces.value.planrooms.some((p) => p.id === prRes.planroomId));
+      assert.ok(rlSpaces.value.draftSpaces.some((s) => s.id === ds.spaceId));
+    }
+    const sqSpacesMod = await bundleSiblingModule<{
+      fetchMySpaces: (b: string, t: string) => Promise<{ ok: true; spaces: Array<{ id: string; kind?: string; label?: string }> } | { error: string }>;
+    }>(seqInfoPath, tmpDir, "sqInfo15.mjs");
+    const sqSpaces = await sqSpacesMod.fetchMySpaces(httpBase, "xs12-admin");
+    assert.ok("ok" in sqSpaces && sqSpaces.ok);
+    if ("ok" in sqSpaces && sqSpaces.ok) {
+      assert.ok(sqSpaces.spaces.some((s) => s.id === prRes.planroomId && s.kind === "planroom"));
+      assert.ok(sqSpaces.spaces.some((s) => s.id === ds.spaceId && s.kind === "draft_space"));
+    }
+    const mailBytes = new TextEncoder().encode("MAIL_OFFLOAD_PAYLOAD");
+    const mailSha = createHash("sha256").update(mailBytes).digest("hex");
+    const mailUp = await resUp.resumableUpload({
+      baseUrl: httpBase,
+      bearerToken: "xs12-admin",
+      target: "mail-share",
+      bytes: mailBytes,
+      sha256: mailSha,
+      name: "shared-spec.txt",
+      contentType: "text/plain",
+      chunkSizeBytes: 1024,
+    });
+    assert.equal(mailUp.kind, "completed", mailUp.message ?? "mail-share resumableUpload failed");
   } finally {
     await server.close();
     rmSync(tmpDir, { recursive: true, force: true });

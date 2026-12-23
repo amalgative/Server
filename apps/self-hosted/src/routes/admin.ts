@@ -218,6 +218,26 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     return true;
   }
 
+  if (p === "/admin/mail-shares" && req.method === "GET") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    json(res, 200, { shares: ctx.uploads?.listMailShares() ?? [] });
+    return true;
+  }
+  const adminMailShareDel = /^\/admin\/mail-shares\/([^/]+)$/.exec(p);
+  if (adminMailShareDel && req.method === "DELETE") {
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
+    const id = decodeURIComponent(adminMailShareDel[1]!);
+    if (!ctx.uploads?.revokeMailShare(id)) {
+      json(res, 404, { error: "mail share not found" });
+      return true;
+    }
+    ctx.store.appendAudit({ at: Date.now(), actor: access.actor, action: "mailshare.revoked", target: id, detail: "revoked by admin" });
+    ctx.webhooks.emit({ actor: access.actor, action: "mailshare.revoked", target: id });
+    json(res, 200, { ok: true });
+    return true;
+  }
+
   if (p === "/admin/sign-requests" && req.method === "GET") {
     if (!requireAdminRead(req, res, ctx)) return true;
     const rows = ctx.store.listSignRequests(200);

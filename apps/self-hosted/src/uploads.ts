@@ -60,11 +60,21 @@ interface UploadSession {
   expiresAt: number;
 }
 
+export interface MailShareSummary {
+  shareId: string;
+  name: string;
+  contentType: string;
+  sha256: string;
+  sizeBytes: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface UploadServiceDeps {
   dataDir: string;
   publicUrl?: string | null;
   maxPdfMb: number;
-  checkStorageQuota: (incomingBytes: number) => string | null;
+  checkStorageQuota: (incomingBytes: number) => string | null | Promise<string | null>;
   huddles: HuddleService;
   planrooms: PlanroomService;
   draftSpaces: DraftSpaceService;
@@ -88,6 +98,8 @@ export interface UploadService {
   sweep(nowMs?: number): number;
   listActive(nowMs?: number): ActiveUploadSummary[];
   abort(uploadId: string): boolean;
+  listMailShares(nowMs?: number): MailShareSummary[];
+  revokeMailShare(shareId: string): boolean;
 }
 
 function hashTicket(authHeader: string | undefined): string | null {
@@ -260,6 +272,49 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
     return true;
   }
 
+  function listMailShares(nowMs = Date.now()): MailShareSummary[] {
+    sweep(nowMs);
+    if (!existsSync(mailShareDir)) return [];
+    const out: MailShareSummary[] = [];
+    try {
+      for (const f of readdirSync(mailShareDir)) {
+        if (!f.endsWith(".meta.json")) continue;
+        const sid = f.slice(0, -".meta.json".length);
+        if (!/^ms_[a-f0-9]{20}$/.test(sid)) continue;
+        try {
+          const meta = JSON.parse(readFileSync(join(mailShareDir, f), "utf8")) as MailShareMeta;
+          if (meta.expiresAt <= nowMs) continue;
+          out.push({
+            shareId: meta.shareId,
+            name: meta.name,
+            contentType: meta.contentType,
+            sha256: meta.sha256,
+            sizeBytes: meta.sizeBytes,
+            createdAt: meta.createdAt,
+            expiresAt: meta.expiresAt,
+          });
+        } catch {
+          /* ignore unreadable metadata */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return out.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  function revokeMailShare(shareId: string): boolean {
+    if (!/^ms_[a-f0-9]{20}$/.test(shareId)) return false;
+    const mp = shareMetaPath(shareId);
+    const bp = shareBlobPath(shareId);
+    const hadMeta = existsSync(mp);
+    const hadBlob = existsSync(bp);
+    if (!hadMeta && !hadBlob) return false;
+    try { unlinkSync(mp); } catch { /* ignore ENOENT */ }
+    try { unlinkSync(bp); } catch { /* ignore ENOENT */ }
+    return true;
+  }
+
   function authorize(req: IncomingMessage, res: ServerResponse, uploadId: string): UploadSession | null {
     const s = sessions.get(uploadId);
     if (!s || s.expiresAt <= Date.now()) {
@@ -350,74 +405,78 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
         return true;
       }
       readBody(req, res, (body) => {
-        const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-        const target = b.target;
-        const targetId = typeof b.targetId === "string" ? b.targetId.trim() : "";
-        const sha256 = typeof b.sha256 === "string" ? b.sha256.trim().toLowerCase() : "";
-        const totalBytes = typeof b.totalBytes === "number" ? Math.floor(b.totalBytes) : -1;
+        void (async () => {
+          const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+          const target = b.target;
+          const targetId = typeof b.targetId === "string" ? b.targetId.trim() : "";
+          const sha256 = typeof b.sha256 === "string" ? b.sha256.trim().toLowerCase() : "";
+          const totalBytes = typeof b.totalBytes === "number" ? Math.floor(b.totalBytes) : -1;
 
-        if (
-          target !== "huddle" &&
-          target !== "planroom" &&
-          target !== "planroom-checkin" &&
-          target !== "draft-asset" &&
-          target !== "mail-share"
-        ) {
-          return json(res, 400, { reason: "valid target required (huddle | planroom | planroom-checkin | draft-asset | mail-share)" });
-        }
-        if (target === "mail-share" && !(deps.authorizeMailShare ? deps.authorizeMailShare(req) : false)) {
-          return json(res, 401, { reason: "valid session or admin bearer required for mail-share" });
-        }
-        if (target !== "mail-share" && !targetId) return json(res, 400, { reason: "targetId required" });
-        if (!/^[a-f0-9]{64}$/.test(sha256)) return json(res, 400, { reason: "valid 64-hex sha256 required" });
-        if (!Number.isFinite(totalBytes) || totalBytes <= 0) return json(res, 400, { reason: "positive totalBytes required" });
+          if (
+            target !== "huddle" &&
+            target !== "planroom" &&
+            target !== "planroom-checkin" &&
+            target !== "draft-asset" &&
+            target !== "mail-share"
+          ) {
+            return json(res, 400, { reason: "valid target required (huddle | planroom | planroom-checkin | draft-asset | mail-share)" });
+          }
+          if (target === "mail-share" && !(deps.authorizeMailShare ? deps.authorizeMailShare(req) : false)) {
+            return json(res, 401, { reason: "valid session or admin bearer required for mail-share" });
+          }
+          if (target !== "mail-share" && !targetId) return json(res, 400, { reason: "targetId required" });
+          if (!/^[a-f0-9]{64}$/.test(sha256)) return json(res, 400, { reason: "valid 64-hex sha256 required" });
+          if (!Number.isFinite(totalBytes) || totalBytes <= 0) return json(res, 400, { reason: "positive totalBytes required" });
 
-        const capBytes = deps.maxPdfMb * 1024 * 1024;
-        if (totalBytes > capBytes) {
-          return json(res, 413, { reason: `larger than this server accepts (${deps.maxPdfMb} MB)` });
-        }
-        const quotaMsg = deps.checkStorageQuota(totalBytes);
-        if (quotaMsg) return json(res, 413, { reason: quotaMsg });
+          const capBytes = deps.maxPdfMb * 1024 * 1024;
+          if (totalBytes > capBytes) {
+            return json(res, 413, { reason: `larger than this server accepts (${deps.maxPdfMb} MB)` });
+          }
+          const quotaMsg = await deps.checkStorageQuota(totalBytes);
+          if (quotaMsg) return json(res, 413, { reason: quotaMsg });
 
-        if (target === "huddle" && (typeof b.docId !== "string" || !b.docId.trim())) {
-          return json(res, 400, { reason: "docId required for huddle target" });
-        }
-        if (target === "planroom-checkin" && (typeof b.fileId !== "string" || !b.fileId.trim())) {
-          return json(res, 400, { reason: "fileId required for planroom-checkin target" });
-        }
+          if (target === "huddle" && (typeof b.docId !== "string" || !b.docId.trim())) {
+            return json(res, 400, { reason: "docId required for huddle target" });
+          }
+          if (target === "planroom-checkin" && (typeof b.fileId !== "string" || !b.fileId.trim())) {
+            return json(res, 400, { reason: "fileId required for planroom-checkin target" });
+          }
 
-        const now = Date.now();
-        const uploadId = `upl_${randomBytes(10).toString("hex")}`;
-        const session: UploadSession = {
-          uploadId,
-          target,
-          targetId,
-          ...(typeof b.docId === "string" ? { docId: b.docId.trim() } : {}),
-          ...(typeof b.fileId === "string" ? { fileId: b.fileId.trim() } : {}),
-          folder: typeof b.folder === "string" ? b.folder : null,
-          ...(typeof b.name === "string" ? { name: b.name } : {}),
-          pages: typeof b.pages === "string" || typeof b.pages === "number" ? String(b.pages) : null,
-          note: typeof b.note === "string" ? b.note : null,
-          contentType: typeof b.contentType === "string" ? b.contentType : null,
-          totalBytes,
-          sha256,
-          offset: 0,
-          ticketHash,
-          createdAt: now,
-          expiresAt: now + SESSION_TTL_MS,
-        };
-        mkdirSync(stageDir, { recursive: true });
-        writeFileSync(partPath(uploadId), Buffer.alloc(0), { mode: 0o600 });
-        saveMeta(session);
-        sessions.set(uploadId, session);
+          const now = Date.now();
+          const uploadId = `upl_${randomBytes(10).toString("hex")}`;
+          const session: UploadSession = {
+            uploadId,
+            target,
+            targetId,
+            ...(typeof b.docId === "string" ? { docId: b.docId.trim() } : {}),
+            ...(typeof b.fileId === "string" ? { fileId: b.fileId.trim() } : {}),
+            folder: typeof b.folder === "string" ? b.folder : null,
+            ...(typeof b.name === "string" ? { name: b.name } : {}),
+            pages: typeof b.pages === "string" || typeof b.pages === "number" ? String(b.pages) : null,
+            note: typeof b.note === "string" ? b.note : null,
+            contentType: typeof b.contentType === "string" ? b.contentType : null,
+            totalBytes,
+            sha256,
+            offset: 0,
+            ticketHash,
+            createdAt: now,
+            expiresAt: now + SESSION_TTL_MS,
+          };
+          mkdirSync(stageDir, { recursive: true });
+          writeFileSync(partPath(uploadId), Buffer.alloc(0), { mode: 0o600 });
+          saveMeta(session);
+          sessions.set(uploadId, session);
 
-        return json(res, 201, {
-          uploadId,
-          chunkSize: DEFAULT_CHUNK_BYTES,
-          maxChunkBytes: MAX_CHUNK_BYTES,
-          offset: 0,
-          totalBytes,
-          expiresAt: session.expiresAt,
+          return json(res, 201, {
+            uploadId,
+            chunkSize: DEFAULT_CHUNK_BYTES,
+            maxChunkBytes: MAX_CHUNK_BYTES,
+            offset: 0,
+            totalBytes,
+            expiresAt: session.expiresAt,
+          });
+        })().catch(() => {
+          if (!res.headersSent) json(res, 500, { reason: "could not start upload" });
         });
       });
       return true;
@@ -595,5 +654,5 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
     return true;
   }
 
-  return { handleHttp, sweep, listActive, abort };
+  return { handleHttp, sweep, listActive, abort, listMailShares, revokeMailShare };
 }

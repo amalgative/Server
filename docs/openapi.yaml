@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.14"
+  version: "0.2.15"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -571,6 +571,24 @@ paths:
           description: Aborted
         "404":
           description: Upload not found
+  /admin/mail-shares:
+    get:
+      summary: List active large-attachment mail shares (admin)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Active mail share summaries
+  /admin/mail-shares/{id}:
+    delete:
+      summary: Revoke and delete a mail share (admin)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Revoked
+        "404":
+          description: Mail share not found
   /admin/sign-requests:
     get:
       summary: List signature request envelopes (admin)
@@ -597,7 +615,7 @@ paths:
         - AdminBearer: []
       responses:
         "200":
-          description: Accessible Plan Rooms and Draft Spaces
+          description: Accessible Plan Rooms, Draft Spaces, and flat spaces array
         "401":
           description: Unauthorized
   /mail-shares/{id}:

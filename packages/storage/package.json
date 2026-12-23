@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/storage",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "private": true,
   "type": "module",
   "description": "Pluggable room persistence (memory | sqlite | cloud) for Amalgative servers.",

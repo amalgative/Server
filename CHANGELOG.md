@@ -2,6 +2,15 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.15
+
+### Added & Improved
+- **Sequence schedule milestones & deadlines in CalDAV (`/caldav/team/`):** Read-only CalDAV now synthesizes deterministic VEVENT entries (`amalgative-seq-<hash>@amalgative`) from persisted Sequence sheet snapshots for rows with start, finish, due, or milestone dates (supporting both all-day `VALUE=DATE` and UTC timestamp events).
+- **`/admin` Mail Shares panel:** Added `GET /admin/mail-shares` and `DELETE /admin/mail-shares/:id` (with `mailshare.revoked` audit & webhook events) plus a **Mail Shares** card in `/admin` under **Plan Rooms & Draft Spaces** to inspect active `data/mail-shares/` links, copy download URLs, and revoke shares.
+- **Unified `spaces` list on `GET /me/spaces`:** Added a flat `spaces` array (`{ id, kind, label, role }`) alongside `planrooms` and `draftSpaces` to match Amalgative Sequence `v0.9.40`'s `fetchMySpaces` client.
+- **Async storage quota extension hook:** `UploadServiceDeps.checkStorageQuota` and `SelfHostedExtensions.checkStorageQuota` now support async callbacks so hosts can enforce dynamic per-tenant storage caps on `/uploads`.
+- **Release CI Node 24 alignment:** Upgraded `actions/upload-artifact` (`v7`), `actions/download-artifact` (`v8`), and `docker/*` release actions (`v4`/`v6`/`v7`) to clear Node 20 deprecation warnings.
+
 ## 0.2.14
 
 ### Added & Hardened

@@ -101,6 +101,7 @@ export interface SelfHostedExtensions {
   extraCapabilities?: Record<string, unknown>;
   handleExtraHttp?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean;
   extraDirectoryMembers?: () => Promise<Array<{ id: string; role: string; handle?: string | null }>>;
+  checkStorageQuota?: (incomingBytes: number) => Promise<string | null> | string | null;
 }
 
 /** Build + start the server under Apache-2.0 (no license key required). */
@@ -225,13 +226,18 @@ export async function startSelfHostedServer(
     dataDir: config.dataDir,
     publicUrl: config.publicUrl ?? null,
     maxPdfMb: config.maxPdfMb ?? 250,
-    checkStorageQuota: (incomingBytes) => {
+    checkStorageQuota: async (incomingBytes) => {
       const capMb = config.maxStorageMb ?? 0;
-      if (capMb <= 0) return null;
-      const { totalBytes } = computeStorageBytes(config.dataDir, config.blobDir);
-      return totalBytes + Math.max(0, incomingBytes) > capMb * 1024 * 1024
-        ? `server storage quota exceeded (${capMb} MB cap)`
-        : null;
+      if (capMb > 0) {
+        const { totalBytes } = computeStorageBytes(config.dataDir, config.blobDir);
+        if (totalBytes + Math.max(0, incomingBytes) > capMb * 1024 * 1024) {
+          return `server storage quota exceeded (${capMb} MB cap)`;
+        }
+      }
+      if (extensions?.checkStorageQuota) {
+        return (await extensions.checkStorageQuota(incomingBytes)) ?? null;
+      }
+      return null;
     },
     huddles,
     planrooms,

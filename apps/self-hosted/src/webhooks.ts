@@ -22,6 +22,7 @@ export const WEBHOOK_EVENTS = [
   "signrequest.completed",
   "signrequest.deleted",
   "upload.aborted",
+  "mailshare.revoked",
   "auth.session.revoked",
   "link.revoked",
   "owner_token.created",
