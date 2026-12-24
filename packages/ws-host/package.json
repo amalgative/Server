@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/ws-host",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "private": true,
   "type": "module",
   "description": "WebSocket transport binding sync-core to a server (shared by self-hosted + cloud).",

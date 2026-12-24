@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { hashSecret } from "@amalgative/protocol";
 import { isMailbox, normaliseAddress } from "../mail.ts";
 import { ruleToDto } from "../mailAutoReply.ts";
-import { isAdmin, json, readRaw, type HttpCtx } from "./httpUtils.ts";
+import { isAdmin, json, readRaw, serviceDisabled, type HttpCtx } from "./httpUtils.ts";
 
 const MAX_AUTO_REPLY_BODY = 2 * 1024 * 1024;
 const BLOCKED_METADATA_HOSTS = new Set(["169.254.169.254", "metadata.google.internal", "fd00:ec2::254"]);
@@ -79,6 +79,11 @@ export function handleMailAutoReplyHttp(
 
   if (ctx.mailAutoReplyDisabled || !ctx.mailAutoReply) {
     json(res, 403, { error: "24/7 mail auto-reply is only available on self-hosted Amalgative Server (not Cloud)" });
+    return true;
+  }
+
+  if (!ctx.services.isEnabled("mailAutoReply")) {
+    serviceDisabled(res, "mailAutoReply");
     return true;
   }
 

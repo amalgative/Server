@@ -23,6 +23,7 @@ import { z } from "zod";
 import { lanAddresses } from "../firstRun.ts";
 import { TEST_MAIL } from "../mail.ts";
 import { checkLatestRelease } from "../ops.ts";
+import { isServiceKey, SERVICE_KEYS } from "../services.ts";
 import {
   buildDiagnosticsBundle,
   buildReadinessChecks,
@@ -357,10 +358,11 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
       clients,
       readiness,
       pkiRelay: {
-        enabled: !!ctx.config.pkiRelay,
+        enabled: ctx.services.isEnabled("pkiRelay"),
         origin: ctx.config.pkiRelayOrigin || "*",
         path: "/pki",
       },
+      services: ctx.services.snapshot(),
       mdns: { enabled: !!ctx.config.mdns },
       license: { spdx: "Apache-2.0", tier: e.tier, holder: e.holder ?? null, subject: e.subject, exp: null, seats: null },
       rooms,
@@ -1027,6 +1029,75 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
         } catch {
           return json(res, 500, { error: "could not write settings file" });
         }
+      });
+      return true;
+    }
+    json(res, 405, { error: "method not allowed" });
+    return true;
+  }
+
+  if (p === "/admin/services") {
+    const access = req.method === "GET" ? requireAdminRead(req, res, ctx) : requireAdminWrite(req, res, ctx);
+    if (!access) return true;
+    const payload = (extra?: Record<string, unknown>) => {
+      const services = ctx.services.describe();
+      const enabledCount = services.filter((s) => s.enabled).length;
+      return { ...(extra ?? {}), services, enabledCount, totalCount: services.length };
+    };
+    if (req.method === "GET") {
+      json(res, 200, payload());
+      return true;
+    }
+    if (req.method === "PUT") {
+      readBody(req, res, (body) => {
+        const b = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+        const updates: Array<[string, boolean | null]> = [];
+        if ("service" in b) {
+          if (typeof b.service !== "string" || !isServiceKey(b.service)) {
+            return json(res, 400, { error: "valid service and enabled boolean required" });
+          }
+          if (b.enabled !== null && typeof b.enabled !== "boolean") {
+            return json(res, 400, { error: "valid service and enabled boolean required" });
+          }
+          updates.push([b.service, b.enabled]);
+        } else if (b.services && typeof b.services === "object" && !Array.isArray(b.services)) {
+          for (const [k, v] of Object.entries(b.services as Record<string, unknown>)) {
+            if (!isServiceKey(k)) {
+              return json(res, 400, { error: `unknown service key: ${k}`, allowed: SERVICE_KEYS });
+            }
+            if (v !== null && typeof v !== "boolean") {
+              return json(res, 400, { error: `enabled value for ${k} must be boolean or null` });
+            }
+            updates.push([k, v]);
+          }
+          if (updates.length === 0) {
+            return json(res, 400, { error: "valid service and enabled boolean required" });
+          }
+        } else {
+          return json(res, 400, { error: "valid service and enabled boolean required" });
+        }
+        // Validate host locks before mutating any key in a batch update.
+        for (const [key, val] of updates) {
+          const lockReason = ctx.services.isLocked(key as (typeof SERVICE_KEYS)[number]);
+          if (lockReason && val === true) {
+            return json(res, 403, { error: lockReason, service: key });
+          }
+        }
+        const changed: string[] = [];
+        for (const [key, val] of updates) {
+          const result = ctx.services.setEnabled(key as (typeof SERVICE_KEYS)[number], val, access.actor);
+          if (!result.ok) {
+            return json(res, result.status, { error: result.error, service: key });
+          }
+          if (result.changed) changed.push(key);
+          ctx.webhooks.emit({
+            actor: access.actor,
+            action: "service.toggled",
+            target: key,
+            detail: val === null ? "reset" : val ? "enabled" : "disabled",
+          });
+        }
+        return json(res, 200, payload({ ok: true, changed }));
       });
       return true;
     }

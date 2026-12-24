@@ -21,6 +21,7 @@ import type { AdminEventBus, LogBuffer } from "../liveEvents.ts";
 import type { Mailer } from "../mail.ts";
 import type { MailAutoReplyService } from "../mailAutoReply.ts";
 import type { PlanroomService } from "../planrooms.ts";
+import type { ServiceKey, ServiceRegistry } from "../services.ts";
 import type { UploadService } from "../uploads.ts";
 import type { WebhookService } from "../webhooks.ts";
 
@@ -63,6 +64,7 @@ export interface HttpCtx {
   uploads?: UploadService;
   mailAutoReply?: MailAutoReplyService;
   mailAutoReplyDisabled?: boolean;
+  services: ServiceRegistry;
 }
 
 export const HTML_SECURITY_HEADERS: Record<string, string> = {
@@ -344,6 +346,10 @@ export function json(res: ServerResponse, status: number, body: unknown): void {
   const s = JSON.stringify(body);
   res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(s) });
   res.end(s);
+}
+
+export function serviceDisabled(res: ServerResponse, service: ServiceKey): void {
+  json(res, 503, { error: "service disabled", service });
 }
 
 export async function exportRoomChat(

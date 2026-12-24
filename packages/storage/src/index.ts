@@ -48,6 +48,7 @@ export {
   type DraftSpaceAssetRecord,
   type SignRequestRow,
   type MailAutoReplyRuleRecord,
+  type ServiceToggleRecord,
 } from "./sqlite.ts";
 export { hasChatStore, CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
 export { CloudStore } from "./cloud.ts";

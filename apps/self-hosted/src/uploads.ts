@@ -29,7 +29,7 @@ export const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
 const SESSION_TTL_MS = 24 * 60 * 60_000;
 const UPLOAD_ID_RE = /^upl_[a-f0-9]{20}$/;
 
-type UploadTarget = "huddle" | "planroom" | "planroom-checkin" | "draft-asset" | "mail-share";
+export type UploadTarget = "huddle" | "planroom" | "planroom-checkin" | "draft-asset" | "mail-share";
 
 interface MailShareMeta {
   shareId: string;
@@ -80,6 +80,7 @@ export interface UploadServiceDeps {
   draftSpaces: DraftSpaceService;
   onPlanroomCheckin?: (target: string) => void;
   authorizeMailShare?: (req: IncomingMessage) => boolean;
+  disabledServiceForTarget?: (target: UploadTarget) => string | null;
 }
 
 export interface ActiveUploadSummary {
@@ -333,6 +334,11 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
   function handleHttp(req: IncomingMessage, res: ServerResponse, url: URL): boolean {
     const p = url.pathname;
     if (p.startsWith("/mail-shares/") && req.method === "GET") {
+      const disabledSvc = deps.disabledServiceForTarget?.("mail-share");
+      if (disabledSvc) {
+        json(res, 503, { error: "service disabled", service: disabledSvc });
+        return true;
+      }
       const shareId = p.slice("/mail-shares/".length).trim();
       if (!/^ms_[a-f0-9]{20}$/.test(shareId)) {
         json(res, 404, { reason: "share not found" });
@@ -420,6 +426,10 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
             target !== "mail-share"
           ) {
             return json(res, 400, { reason: "valid target required (huddle | planroom | planroom-checkin | draft-asset | mail-share)" });
+          }
+          const disabledSvc = deps.disabledServiceForTarget?.(target);
+          if (disabledSvc) {
+            return json(res, 503, { error: "service disabled", service: disabledSvc });
           }
           if (target === "mail-share" && !(deps.authorizeMailShare ? deps.authorizeMailShare(req) : false)) {
             return json(res, 401, { reason: "valid session or admin bearer required for mail-share" });
@@ -548,6 +558,11 @@ export function createUploadService(deps: UploadServiceDeps): UploadService {
     if (isCommit && req.method === "POST") {
       const s = authorize(req, res, uploadId);
       if (!s) return true;
+      const disabledSvc = deps.disabledServiceForTarget?.(s.target);
+      if (disabledSvc) {
+        json(res, 503, { error: "service disabled", service: disabledSvc });
+        return true;
+      }
       if (s.offset !== s.totalBytes) {
         json(res, 400, { reason: `upload incomplete (${s.offset}/${s.totalBytes} bytes)`, expectedOffset: s.offset });
         return true;

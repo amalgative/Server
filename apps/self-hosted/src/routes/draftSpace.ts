@@ -3,7 +3,7 @@
  */
 
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { isAdminOperator, json, readBody, readPdfCapped, storageQuotaExceeded, type HttpCtx } from "./httpUtils.ts";
+import { isAdminOperator, json, readBody, readPdfCapped, serviceDisabled, storageQuotaExceeded, type HttpCtx } from "./httpUtils.ts";
 
 export function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
   const p = url.pathname;
@@ -19,6 +19,7 @@ export function handleDraftSpaceHttp(req: IncomingMessage, res: ServerResponse, 
     });
     return void res.end();
   }
+  if (!ctx.services.isEnabled("draft")) return serviceDisabled(res, "draft");
   const ds = ctx.draftSpaces;
   const authorization = req.headers.authorization;
   const send = (run: Promise<{ status: number; body: unknown }>) =>

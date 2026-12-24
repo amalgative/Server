@@ -102,6 +102,10 @@ export interface SelfHostedConfig {
   mdns?: boolean;
   /** `AMED_AUTO_REPLY_POLL_SECONDS` — background IMAP poll interval for 24/7 mail auto-reply (default 60; 0 disables timer). */
   autoReplyPollSeconds?: number;
+  /** Optional explicit env overrides for per-service toggles (`AMED_ENABLE_*`, `AMED_PKI_RELAY`). */
+  serviceEnvOverrides?: Partial<
+    Record<"redline" | "draft" | "sequence" | "mailDav" | "mailShares" | "mailAutoReply" | "mcp" | "pkiRelay", boolean>
+  >;
   /** Writable `server.env` path when running packaged or with `AMED_ENV_FILE`. */
   settingsFile?: string;
 }
@@ -122,6 +126,34 @@ function parseAuthMode(v: string | undefined): SelfHostedConfig["authMode"] {
   const s = (v ?? "").trim().toLowerCase();
   if (s === "off" || s === "optional" || s === "required") return s;
   return undefined;
+}
+
+function parseOptionalBool(v: string | undefined): boolean | undefined {
+  if (v === undefined) return undefined;
+  const s = v.trim().toLowerCase();
+  if (!s) return undefined;
+  if (s === "0" || s === "false" || s === "off" || s === "no") return false;
+  if (s === "1" || s === "true" || s === "on" || s === "yes") return true;
+  return undefined;
+}
+
+function parseServiceEnvOverrides(env: NodeJS.ProcessEnv): NonNullable<SelfHostedConfig["serviceEnvOverrides"]> {
+  const out: NonNullable<SelfHostedConfig["serviceEnvOverrides"]> = {};
+  const map: Array<[keyof NonNullable<SelfHostedConfig["serviceEnvOverrides"]>, string]> = [
+    ["redline", "AMED_ENABLE_REDLINE"],
+    ["draft", "AMED_ENABLE_DRAFT"],
+    ["sequence", "AMED_ENABLE_SEQUENCE"],
+    ["mailDav", "AMED_ENABLE_MAIL_DAV"],
+    ["mailShares", "AMED_ENABLE_MAIL_SHARES"],
+    ["mailAutoReply", "AMED_ENABLE_MAIL_AUTO_REPLY"],
+    ["mcp", "AMED_ENABLE_MCP"],
+    ["pkiRelay", "AMED_PKI_RELAY"],
+  ];
+  for (const [key, envName] of map) {
+    const parsed = parseOptionalBool(env[envName]);
+    if (parsed !== undefined) out[key] = parsed;
+  }
+  return out;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConfig {
@@ -168,6 +200,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     blobDir: (env.AMED_BLOB_DIR ?? "").trim() || undefined,
     mdns: env.AMED_MDNS === "1",
     autoReplyPollSeconds: num(env.AMED_AUTO_REPLY_POLL_SECONDS, 60),
+    serviceEnvOverrides: parseServiceEnvOverrides(env),
     settingsFile: (env.AMED_ENV_FILE ?? "").trim() || undefined,
   };
 }

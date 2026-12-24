@@ -28,6 +28,7 @@ export const WEBHOOK_EVENTS = [
   "owner_token.created",
   "owner_token.revoked",
   "member.updated",
+  "service.toggled",
   "backup.downloaded",
   "webhook.test",
 ] as const;

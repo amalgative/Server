@@ -72,10 +72,12 @@ import {
   readPdfCapped,
   readRaw,
   resolveAdminAccess,
+  serviceDisabled,
   storageQuotaExceeded,
   VERSION,
   type HttpCtx,
 } from "./routes/httpUtils.ts";
+import { createServiceRegistry } from "./services.ts";
 import { handleAuthHttp } from "./routes/auth.ts";
 import { handlePlanroomHttp } from "./routes/planroom.ts";
 import { handleDavAndSpaces } from "./routes/dav.ts";
@@ -225,6 +227,24 @@ export async function startSelfHostedServer(
     rooms: manager,
     resolveSession: resolveVouchedSession,
   });
+  let mailAutoReplyRef: ReturnType<typeof createMailAutoReplyService> | undefined;
+  const services = createServiceRegistry({
+    config,
+    store,
+    lockedOff: extensions?.disableMailAutoReply
+      ? { mailAutoReply: "24/7 mail auto-reply is locked off on multi-tenant Cloud" }
+      : undefined,
+    onChange: (key, enabled) => {
+      if (key === "mailAutoReply") {
+        if (enabled) mailAutoReplyRef?.start();
+        else mailAutoReplyRef?.shutdown();
+      }
+      if (key === "pkiRelay") {
+        emitLog("info", NAME, `pki relay toggled ${enabled ? "on" : "off"}`);
+      }
+    },
+  });
+
   const uploads = createUploadService({
     dataDir: config.dataDir,
     publicUrl: config.publicUrl ?? null,
@@ -255,6 +275,18 @@ export async function startSelfHostedServer(
       if (store.findActiveScopedToken(hashSecret(tok), config.workspaceId, "admin-ops")) return true;
       return tok.startsWith("ams_") && resolveVouchedSession(tok) !== null;
     },
+    disabledServiceForTarget: (target) => {
+      if (target === "huddle" || target === "planroom" || target === "planroom-checkin") {
+        return services.isEnabled("redline") ? null : "redline";
+      }
+      if (target === "draft-asset") {
+        return services.isEnabled("draft") ? null : "draft";
+      }
+      if (target === "mail-share") {
+        return services.isEnabled("mailShares") ? null : "mailShares";
+      }
+      return null;
+    },
   });
 
   const stopPlanroomRetention = planrooms.startRetention();
@@ -267,7 +299,10 @@ export async function startSelfHostedServer(
         pollIntervalSeconds: config.autoReplyPollSeconds ?? 60,
         onLog: (level, msg) => emitLog(level, "mail-auto-reply", msg),
       });
-  mailAutoReply?.start();
+  mailAutoReplyRef = mailAutoReply;
+  if (services.isEnabled("mailAutoReply")) {
+    mailAutoReply?.start();
+  }
   const warnPurges = (): void =>
     void huddles.warnPurges().catch((e) => console.error(`[${NAME}] purge warnings failed: ${e instanceof Error ? e.message : String(e)}`));
   const warnTimer = setInterval(warnPurges, 60 * 60_000);
@@ -309,6 +344,15 @@ export async function startSelfHostedServer(
   const authorize: Authorizer = async (hello, ref) => {
     if (config.maxRooms > 0 && !manager.has(ref.room) && manager.size() >= config.maxRooms) {
       return { ok: false, code: "room_full", message: "server at room capacity" };
+    }
+    if ((huddleIdOfRoom(ref.room) || planroomIdOfRoom(ref.room) || hello.product === "redline") && !services.isEnabled("redline")) {
+      return { ok: false, code: "unauthorized", message: "Redline service is disabled on this server" };
+    }
+    if ((draftSpaceIdOfRoom(ref.room) || hello.product === "draft") && !services.isEnabled("draft")) {
+      return { ok: false, code: "unauthorized", message: "Draft service is disabled on this server" };
+    }
+    if ((ref.room.startsWith("sheet:") || hello.product === "sequence") && !services.isEnabled("sequence")) {
+      return { ok: false, code: "unauthorized", message: "Sequence service is disabled on this server" };
     }
     const huddleVerdict = await huddles.admitToRoom(hello.token, ref.room);
     if (huddleVerdict) {
@@ -391,14 +435,12 @@ export async function startSelfHostedServer(
   const pkiLimiter = new LinkRateLimiter();
   const authLimiter = new LinkRateLimiter();
   const adminFailLimiter = new LinkRateLimiter({ perWindow: 15, windowMs: 60_000 });
-  const pkiRelayHandler = config.pkiRelay
-    ? createPkiRelayHandler({
-        origin: config.pkiRelayOrigin,
-        timeoutMs: config.pkiRelayTimeoutMs,
-        limiter: pkiLimiter,
-      })
-    : null;
-  logLine(logFmt, "info", NAME, `pki relay: ${pkiRelayHandler ? "on (/pki/{tsa,ocsp,crl,aia})" : "off"}`);
+  const pkiRelayHandler = createPkiRelayHandler({
+    origin: config.pkiRelayOrigin,
+    timeoutMs: config.pkiRelayTimeoutMs,
+    limiter: pkiLimiter,
+  });
+  logLine(logFmt, "info", NAME, `pki relay: ${services.isEnabled("pkiRelay") ? "on (/pki/{tsa,ocsp,crl,aia})" : "off"}`);
   const auth = createAuthService({
     config,
     store,
@@ -444,6 +486,7 @@ export async function startSelfHostedServer(
       uploads,
       mailAutoReply,
       mailAutoReplyDisabled: Boolean(extensions?.disableMailAutoReply),
+      services,
     });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
@@ -569,6 +612,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       });
       return void res.end();
     }
+    if (!ctx.services.isEnabled("mcp")) return serviceDisabled(res, "mcp");
     return handleMcpHttp(req, res, ctx);
   }
 
@@ -626,7 +670,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     }
   }
 
-  if (ctx.pkiRelayHandler && matchPkiRoute(p)) {
+  if (ctx.services.isEnabled("pkiRelay") && ctx.pkiRelayHandler && matchPkiRoute(p)) {
     void ctx.pkiRelayHandler(req, res, url).catch(() => {
       if (!res.headersSent) json(res, 500, { error: "internal" });
     });
@@ -642,6 +686,10 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   if (p === "/draft-spaces" || p.startsWith("/draft-spaces/")) return handleDraftSpaceHttp(req, res, url, ctx);
 
   if (p.startsWith("/admin/") && handleAdminHttp(req, res, url, ctx)) return;
+
+  if (p === "/huddles" || p.startsWith("/huddles/")) {
+    if (!ctx.services.isEnabled("redline")) return serviceDisabled(res, "redline");
+  }
 
   if (req.method === "POST" && p === "/huddles") {
     return readBody(req, res, (body) => {
@@ -877,8 +925,13 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     const scheme = ctx.runtime.useTls ? "https" : "http";
     const reqHost = typeof req.headers.host === "string" && req.headers.host.trim() ? req.headers.host.trim() : `localhost:${ctx.runtime.port}`;
     const baseUrl = (ctx.config.publicUrl || `${scheme}://${reqHost}`).replace(/\/+$/, "");
+    const pkiOn = ctx.services.isEnabled("pkiRelay");
+    const redlineOn = ctx.services.isEnabled("redline");
+    const mailDavOn = ctx.services.isEnabled("mailDav");
+    const mailSharesOn = ctx.services.isEnabled("mailShares");
+    const mailAutoReplyOn = ctx.services.isEnabled("mailAutoReply");
     const connectParams = new URLSearchParams({ url: baseUrl });
-    if (ctx.config.pkiRelay) connectParams.set("pki", "/pki");
+    if (pkiOn) connectParams.set("pki", "/pki");
     const connectUri = `amalgative://connect?${connectParams.toString()}`;
     return json(res, 200, {
       name: NAME,
@@ -888,18 +941,19 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
       license: "Apache-2.0",
       adminConfigured: !!ctx.config.adminToken,
       connectUri,
-      pkiRelay: { enabled: !!ctx.config.pkiRelay },
+      services: ctx.services.snapshot(),
+      pkiRelay: { enabled: pkiOn },
       mdns: { enabled: !!ctx.config.mdns, service: "_amalgative._tcp.local" },
       resumableUploads: { enabled: true, endpoint: "/uploads", maxChunkBytes: MAX_CHUNK_BYTES },
-      signRequests: { enabled: true },
+      signRequests: { enabled: redlineOn },
       deepLinks: { enabled: true, openPath: "/open/resource", scheme: "amalgative://open" },
       mailIntegration: {
-        enabled: true,
+        enabled: mailDavOn || mailSharesOn || mailAutoReplyOn,
         caldavPath: "/caldav/team/",
         carddavPath: "/carddav/directory/",
         spacesPath: "/me/spaces",
-        mailShares: true,
-        autoReply: !ctx.mailAutoReplyDisabled,
+        mailShares: mailSharesOn,
+        autoReply: mailAutoReplyOn,
       },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,
@@ -919,13 +973,21 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
     return;
   }
 
-  if (p.startsWith("/d/") && req.method === "GET") return serveHuddleDownload(res, ctx, p.slice(3));
-  if (p.startsWith("/s/") && (req.method === "GET" || req.method === "POST")) return serveShare(req, res, ctx, p.slice(3));
+  if (p.startsWith("/d/") && req.method === "GET") {
+    if (!ctx.services.isEnabled("redline")) return serviceDisabled(res, "redline");
+    return serveHuddleDownload(res, ctx, p.slice(3));
+  }
+  if (p.startsWith("/s/") && (req.method === "GET" || req.method === "POST")) {
+    if (!ctx.services.isEnabled("redline")) return serviceDisabled(res, "redline");
+    return serveShare(req, res, ctx, p.slice(3));
+  }
   if (p.startsWith("/p/") && (req.method === "GET" || req.method === "POST")) {
+    if (!ctx.services.isEnabled("sequence")) return serviceDisabled(res, "sequence");
     return servePublishedLink(req, res, ctx, decodeURIComponent(p.slice(3)));
   }
 
   if (req.method === "GET" && p === "/workspace/sheets") {
+    if (!ctx.services.isEnabled("sequence")) return serviceDisabled(res, "sequence");
     if (!isWorkspaceManager(req, ctx)) return json(res, 401, { error: "unauthorized" });
     return json(res, 200, { workspaceId: ctx.config.workspaceId, sheets: ctx.store.listSheetRoomsSummary() });
   }

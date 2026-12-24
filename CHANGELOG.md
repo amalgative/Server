@@ -2,6 +2,16 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.17
+
+### Added
+- **Live per-service toggles in `/admin` and `AMED_ENABLE_*` environment defaults:**
+  - Added a SQLite-backed `server_services` toggle registry supporting 8 services: `redline`, `draft`, `sequence`, `mailDav`, `mailShares`, `mailAutoReply`, `mcp`, and `pkiRelay` (all enabled by default except opt-in `pkiRelay`).
+  - Added `GET /admin/services` and `PUT /admin/services` (single or batch updates, `enabled: null` reset to env/default, read-only token enforcement, `service.toggled` audit/webhook events, and host lock enforcement for `disableMailAutoReply`).
+  - Added compact collapsible **Service Toggles** directly in the `/admin` left navigation menu rail plus a dedicated **Services** panel for instant toggling with zero restart required.
+  - Gated disabled HTTP routes (returning `503 { error: "service disabled", service }`, `404` when `pkiRelay` is off, and preserving `403` when Cloud locks `mailAutoReply`), resumable `/uploads` targets, WebSocket room joins (`huddle`/`planroom`, `draftSpace`, `sheet:*`), and the live `mailAutoReply` background poller.
+  - Advertised live `services` flags on `GET /info` and `GET /admin/state`.
+
 ## 0.2.16
 
 ### Added

@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isAdmin, json, type HttpCtx } from "./httpUtils.ts";
+import { isAdmin, json, serviceDisabled, type HttpCtx } from "./httpUtils.ts";
 
 function xmlEscape(s: string): string {
   return s
@@ -474,6 +474,10 @@ export function handleDavAndSpaces(req: IncomingMessage, res: ServerResponse, ur
   const p = url.pathname;
 
   if (p === "/me/spaces" && req.method === "GET") {
+    if (!ctx.services.isEnabled("mailDav")) {
+      serviceDisabled(res, "mailDav");
+      return true;
+    }
     const caller = authenticate(req, ctx);
     if (!caller) {
       json(res, 401, { error: "unauthorized" });
@@ -543,6 +547,11 @@ export function handleDavAndSpaces(req: IncomingMessage, res: ServerResponse, ur
       "content-length": "0",
     });
     res.end();
+    return true;
+  }
+
+  if (!ctx.services.isEnabled("mailDav")) {
+    serviceDisabled(res, "mailDav");
     return true;
   }
 

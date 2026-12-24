@@ -21,6 +21,7 @@ import {
   narrowHistory,
   roleCanWrite,
   type ChatMessage,
+  type ClientProduct,
   type CommentOp,
   type HistoryEntry,
   type ServerMsg,
@@ -118,7 +119,7 @@ export type AuthResult =
 /** Per-join gate. Self-hosted verifies a room code + membership; cloud verifies a
  *  seat ticket. May return the joiner's `role` — a read-only role can't send ops. */
 export type Authorizer = (
-  hello: { token: string; clientId: string; presence: Presence; identity?: string },
+  hello: { token: string; clientId: string; presence: Presence; identity?: string; product?: ClientProduct },
   ref: RoomRef,
 ) => Promise<AuthResult> | AuthResult;
 
@@ -378,7 +379,7 @@ export function attachWsHost(server: HttpServer, opts: WsHostOptions): WebSocket
         let auth: AuthResult;
         try {
           auth = await authorize(
-            { token: msg.token, clientId: msg.clientId, presence: msg.presence, identity: msg.identity },
+            { token: msg.token, clientId: msg.clientId, presence: msg.presence, identity: msg.identity, product: msg.product },
             ref,
           );
         } catch (e) {

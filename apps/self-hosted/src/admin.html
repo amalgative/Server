@@ -609,6 +609,76 @@
   label.toggle input:checked + .track { background: var(--accent); }
   label.toggle input:checked + .track::after { transform: translateX(12px); }
   label.toggle input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  label.toggle input:disabled + .track { opacity: 0.45; cursor: not-allowed; }
+  label.toggle.sm { gap: 0; }
+  label.toggle.sm .track { width: 24px; height: 14px; }
+  label.toggle.sm .track::after { width: 10px; height: 10px; }
+  label.toggle.sm input:checked + .track::after { transform: translateX(10px); }
+
+  /* Left-rail live service toggles */
+  .tab.service-off { opacity: 0.58; }
+  .rail-services {
+    border-top: 1px solid var(--border);
+    padding: 8px 10px;
+    min-width: 0;
+  }
+  .rail-services summary {
+    list-style: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    user-select: none;
+    padding: 2px 0;
+  }
+  .rail-services summary::-webkit-details-marker { display: none; }
+  .rail-services-list {
+    display: grid;
+    gap: 5px;
+    margin-top: 7px;
+    min-width: 0;
+  }
+  .rail-svc-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--text);
+  }
+  .rail-svc-row.is-off .rail-svc-name { color: var(--text-dim); }
+  .rail-svc-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .svc-grid {
+    display: grid;
+    gap: 8px;
+  }
+  .svc-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    background: var(--bg-sunk);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+  }
+  .svc-row.is-off { opacity: 0.78; }
+  .svc-meta { min-width: 0; display: grid; gap: 3px; }
+  .svc-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; font-weight: 600; }
+  .svc-desc { font-size: 12px; color: var(--text-dim); }
+  .svc-ep { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-dim); word-break: break-word; }
+  .svc-controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
   /* Right Inspector Pane */
   .inspector {
@@ -862,11 +932,26 @@
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h2.5l1.5-4 2.5 8 1.7-4H14"/></svg>
           <span class="tab-label">Email &amp; Diagnostics</span>
         </button>
+        <button class="tab" role="tab" id="tab-services" data-tab="services" aria-selected="false" aria-controls="panel-services">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="12" height="4" rx="2"/><circle cx="10" cy="5" r="1"/><rect x="2" y="9" width="12" height="4" rx="2"/><circle cx="6" cy="11" r="1"/></svg>
+          <span class="tab-label">Services</span>
+          <span class="badge" id="tabBadgeServices">—</span>
+        </button>
         <button class="tab" role="tab" id="tab-settings" data-tab="settings" aria-selected="false" aria-controls="panel-settings">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
           <span class="tab-label">Settings</span>
         </button>
       </nav>
+
+      <details class="rail-services" open>
+        <summary>
+          <span>Service Toggles</span>
+          <span id="railServicesSummary">—</span>
+        </summary>
+        <div class="rail-services-list" id="railServicesList">
+          <span class="muted" style="font-size:11px">Loading…</span>
+        </div>
+      </details>
 
       <div class="rail-foot">
         <div class="rail-foot-label">Quick Actions</div>
@@ -1347,6 +1432,33 @@
         </div>
       </section>
 
+      <!-- Services -->
+      <section class="tabpanel hidden" id="panel-services" role="tabpanel" aria-labelledby="tab-services">
+        <div class="panel-head">
+          <div>
+            <h2>Active Services</h2>
+            <p class="panel-sub">Enable or disable Amalgative services live without restarting the server. Overrides persist in SQLite and take precedence over <code>AMED_ENABLE_*</code> env defaults.</p>
+          </div>
+          <span class="pill accent" id="servicesCountPill">—</span>
+        </div>
+        <p class="msg" id="servicesMsg" role="status"></p>
+
+        <div class="card">
+          <h2>Core Suite Apps</h2>
+          <div class="svc-grid" id="servicesGroupApps"><span class="muted">Loading services…</span></div>
+        </div>
+
+        <div class="card">
+          <h2>Amalgative Mail &amp; Sync</h2>
+          <div class="svc-grid" id="servicesGroupMail"><span class="muted">Loading services…</span></div>
+        </div>
+
+        <div class="card">
+          <h2>Platform &amp; Relays</h2>
+          <div class="svc-grid" id="servicesGroupPlatform"><span class="muted">Loading services…</span></div>
+        </div>
+      </section>
+
       <!-- Settings -->
       <section class="tabpanel hidden" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
         <div class="panel-head">
@@ -1508,6 +1620,7 @@
     audit: [],
     backups: [],
     logs: [],
+    services: [],
     settings: null,
     permissions: null,
   };
@@ -1638,7 +1751,7 @@
     $("autoRefreshBtn").classList.remove("hidden");
     $("inspectorToggleBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadSignRequests(); loadUploads(); loadMailShares(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadSettings();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadSignRequests(); loadUploads(); loadMailShares(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadServices(); loadSettings();
     if (!sseCtrl) startSse();
 
     const acc = s.adminAccess || { kind: "root", actor: "admin" };
@@ -1676,7 +1789,12 @@
     const mailOn = !!(lastMail && lastMail.enabled);
     const pkiOn = !!(s.pkiRelay && s.pkiRelay.enabled);
     const authMode = (lists.authConfig && lists.authConfig.mode) || "off";
+    const svcVals = s.services ? Object.values(s.services) : null;
+    const svcPill = svcVals
+      ? `<button type="button" class="pill accent" data-jump="services" style="cursor:pointer;border:1px solid var(--border);font:inherit;font-size:11px;padding:1px 6px">Services: ${svcVals.filter(Boolean).length}/${svcVals.length}</button>`
+      : "";
     $("statServices").innerHTML =
+      svcPill +
       `<span class="pill ${mailOn ? "ok" : ""}">Mail: ${mailOn ? "on" : "off"}</span>` +
       `<span class="pill ${pkiOn ? "accent" : ""}">PKI: ${pkiOn ? "on" : "off"}</span>` +
       `<span class="pill">Auth: ${esc(authMode)}</span>`;
@@ -3212,6 +3330,121 @@
     void run();
   }
 
+  async function loadServices() {
+    const r = await call("/admin/services");
+    if (!r.ok || !r.body || !Array.isArray(r.body.services)) return;
+    lists.services = r.body.services;
+    renderServices();
+  }
+
+  function renderServices() {
+    const svcs = lists.services || [];
+    const enabledCount = svcs.filter((s) => s.enabled).length;
+    const totalCount = svcs.length;
+    const ratio = totalCount ? `${enabledCount}/${totalCount}` : "—";
+    const isReadonly = !!(lastState && lastState.adminAccess && lastState.adminAccess.kind === "readonly");
+
+    if ($("tabBadgeServices")) $("tabBadgeServices").textContent = ratio;
+    if ($("railServicesSummary")) $("railServicesSummary").textContent = ratio;
+    if ($("servicesCountPill")) $("servicesCountPill").textContent = totalCount ? `${enabledCount} of ${totalCount} active` : "—";
+
+    const byKey = Object.fromEntries(svcs.map((s) => [s.key, s]));
+    if ($("tab-huddles")) $("tab-huddles").classList.toggle("service-off", Boolean(byKey.redline && !byKey.redline.enabled));
+    if ($("tab-planrooms")) {
+      const bothOff = Boolean(byKey.redline && !byKey.redline.enabled && byKey.draft && !byKey.draft.enabled);
+      $("tab-planrooms").classList.toggle("service-off", bothOff);
+    }
+
+    renderIf("services", { svcs, isReadonly }, () => {
+      const railEl = $("railServicesList");
+      if (railEl) {
+        railEl.innerHTML = svcs.map((svc) => {
+          const disabled = isReadonly || svc.locked;
+          const tip = svc.locked ? (svc.lockReason || "Locked off by server host") : `${svc.label} (${svc.enabled ? "active" : "disabled"})`;
+          return `<div class="rail-svc-row${svc.enabled ? "" : " is-off"}" title="${esc(tip)}">
+            <span class="rail-svc-name">${esc(svc.shortLabel || svc.label)}</span>
+            <label class="toggle sm">
+              <input type="checkbox" data-act="toggle-service" data-service="${esc(svc.key)}" aria-label="Toggle ${esc(svc.label)}"${svc.enabled ? " checked" : ""}${disabled ? " disabled" : ""} />
+              <span class="track"></span>
+            </label>
+          </div>`;
+        }).join("");
+      }
+
+      const renderGroup = (groupName, elId) => {
+        const el = $(elId);
+        if (!el) return;
+        const items = svcs.filter((s) => s.group === groupName);
+        el.innerHTML = items.map((svc) => {
+          const disabled = isReadonly || svc.locked;
+          const pillCls = svc.locked ? "warn" : svc.enabled ? "ok" : "";
+          const pillLabel = svc.locked ? "Locked off" : svc.enabled ? "Active" : "Disabled";
+          const resetBtn = !isReadonly && !svc.locked && svc.source === "admin"
+            ? `<button class="ghost sm" data-act="reset-service" data-service="${esc(svc.key)}" title="Reset to env/default">Reset</button>`
+            : "";
+          return `<div class="svc-row${svc.enabled ? "" : " is-off"}">
+            <div class="svc-meta">
+              <div class="svc-title">
+                <span>${esc(svc.label)}</span>
+                <span class="pill ${pillCls}">${pillLabel}</span>
+                <span class="pill">${esc(svc.source)}</span>
+              </div>
+              <div class="svc-desc">${esc(svc.description)}</div>
+              <div class="svc-ep">${esc(svc.endpoints)} &middot; <code>${esc(svc.envVar)}</code>${svc.lockReason ? ` &middot; ${esc(svc.lockReason)}` : ""}</div>
+            </div>
+            <div class="svc-controls">
+              ${resetBtn}
+              <label class="toggle" title="Toggle ${esc(svc.label)}">
+                <input type="checkbox" data-act="toggle-service" data-service="${esc(svc.key)}" aria-label="Enable ${esc(svc.label)}"${svc.enabled ? " checked" : ""}${disabled ? " disabled" : ""} />
+                <span class="track"></span>
+              </label>
+            </div>
+          </div>`;
+        }).join("") || `<span class="muted">None.</span>`;
+      };
+
+      renderGroup("apps", "servicesGroupApps");
+      renderGroup("mail", "servicesGroupMail");
+      renderGroup("platform", "servicesGroupPlatform");
+    });
+  }
+
+  async function toggleService(service, enabled, inputEl) {
+    const checkboxes = [...document.querySelectorAll(`[data-act="toggle-service"][data-service="${service}"]`)];
+    for (const cb of checkboxes) cb.disabled = true;
+    say("servicesMsg", `${enabled ? "Enabling" : "Disabling"} ${service}…`);
+    const r = await call("/admin/services", { method: "PUT", body: JSON.stringify({ service, enabled }) });
+    if (!r.ok) {
+      for (const cb of checkboxes) {
+        cb.checked = !enabled;
+        cb.disabled = false;
+      }
+      say("servicesMsg", refusal(r, `toggling ${service}`), "err");
+      if (inputEl) inputEl.checked = !enabled;
+      return;
+    }
+    if (r.body && Array.isArray(r.body.services)) {
+      lists.services = r.body.services;
+    }
+    say("servicesMsg", `${service} is now ${enabled ? "active" : "disabled"}.`, "ok");
+    renderServices();
+    void refresh();
+  }
+
+  async function resetService(service, btn) {
+    if (btn) btn.disabled = true;
+    say("servicesMsg", `Resetting ${service} to default…`);
+    const r = await call("/admin/services", { method: "PUT", body: JSON.stringify({ service, enabled: null }) });
+    if (btn) btn.disabled = false;
+    if (!r.ok) return say("servicesMsg", refusal(r, `resetting ${service}`), "err");
+    if (r.body && Array.isArray(r.body.services)) {
+      lists.services = r.body.services;
+    }
+    say("servicesMsg", `${service} reset to env/default.`, "ok");
+    renderServices();
+    void refresh();
+  }
+
   async function loadSettings() {
     const r = await call("/admin/settings");
     if (!r.ok) return;
@@ -3676,6 +3909,7 @@
         case "offload-blobs": return void offloadBlobs(btn);
         case "gc-blobs": return void gcBlobs(btn);
         case "save-settings": return void saveSettings(btn);
+        case "reset-service": return void resetService(btn.dataset.service || "", btn);
         case "open-create": return void openCreateDialog(btn.dataset.kind || "huddle");
         case "open-connect": return void openConnectDialog();
         case "mail-test": return void mailTest(btn);
@@ -3699,7 +3933,11 @@
   });
 
   document.addEventListener("change", (e) => {
-    if (e.target.dataset && e.target.dataset.act === "rerender") { renderHuddles(); renderPlanrooms(); renderDraftSpaces(); }
+    if (!e.target.dataset) return;
+    if (e.target.dataset.act === "rerender") { renderHuddles(); renderPlanrooms(); renderDraftSpaces(); }
+    else if (e.target.dataset.act === "toggle-service") {
+      void toggleService(e.target.dataset.service || "", !!e.target.checked, e.target);
+    }
   });
 
   document.addEventListener("input", (e) => {

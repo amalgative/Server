@@ -3,7 +3,7 @@
  */
 
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { isAdminOperator, json, readBody, readPdfCapped, storageQuotaExceeded, type HttpCtx } from "./httpUtils.ts";
+import { isAdminOperator, json, readBody, readPdfCapped, serviceDisabled, storageQuotaExceeded, type HttpCtx } from "./httpUtils.ts";
 
 export function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, url: URL, ctx: HttpCtx): void {
   const p = url.pathname;
@@ -19,6 +19,7 @@ export function handlePlanroomHttp(req: IncomingMessage, res: ServerResponse, ur
     });
     return void res.end();
   }
+  if (!ctx.services.isEnabled("redline")) return serviceDisabled(res, "redline");
   const pr = ctx.planrooms;
   const authorization = req.headers.authorization;
   const send = (run: Promise<{ status: number; body: unknown }>) =>

@@ -153,6 +153,14 @@ export interface MemberRecord {
   addedAt: number;
 }
 
+/** Persisted per-service enable/disable override configured from /admin. */
+export interface ServiceToggleRecord {
+  key: string;
+  enabled: boolean;
+  updatedAt: number;
+  updatedBy: string;
+}
+
 export interface DraftSpaceRecord {
   id: string;
   title: string;
@@ -718,6 +726,12 @@ export class SqliteStore
         PRIMARY KEY (owner_id, account_email, sender_addr)
       );
       CREATE INDEX IF NOT EXISTS idx_mail_auto_reply_log_acct ON mail_auto_reply_log (owner_id, account_email);
+      CREATE TABLE IF NOT EXISTS server_services (
+        service_key TEXT PRIMARY KEY,
+        enabled     INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL,
+        updated_by  TEXT NOT NULL
+      );
     `);
     /* ⚠ A database created by an earlier build of this branch has `huddles` without the
        column; CREATE IF NOT EXISTS does not add it. Idempotent: checked, then added once. */
@@ -2862,6 +2876,37 @@ export class SqliteStore
       .prepare("DELETE FROM mail_auto_reply_log WHERE owner_id = ? AND account_email = ?")
       .run(ownerId, accountEmail);
     return Number(info.changes);
+  }
+
+  // ── Per-service toggles (self-hosted admin menu) ───────────────────────────
+  listServiceToggles(): ServiceToggleRecord[] {
+    const rows = this.db
+      .prepare("SELECT service_key, enabled, updated_at, updated_by FROM server_services ORDER BY service_key")
+      .all() as { service_key: string; enabled: number; updated_at: number; updated_by: string }[];
+    return rows.map((r) => ({
+      key: r.service_key,
+      enabled: r.enabled !== 0,
+      updatedAt: r.updated_at,
+      updatedBy: r.updated_by,
+    }));
+  }
+
+  setServiceToggle(key: string, enabled: boolean, updatedBy: string, updatedAt = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO server_services (service_key, enabled, updated_at, updated_by)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(service_key) DO UPDATE SET
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at,
+           updated_by = excluded.updated_by`,
+      )
+      .run(key, enabled ? 1 : 0, updatedAt, updatedBy);
+  }
+
+  deleteServiceToggle(key: string): boolean {
+    const info = this.db.prepare("DELETE FROM server_services WHERE service_key = ?").run(key);
+    return Number(info.changes) > 0;
   }
 
   async close(): Promise<void> {

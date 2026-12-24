@@ -12,7 +12,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hashSecret } from "@amalgative/protocol";
 import { buildAmalgativeHeaders, mayMail } from "../mail.ts";
-import { HTML_SECURITY_HEADERS, isAdmin, isAdminOperator, json, readBody, type HttpCtx } from "./httpUtils.ts";
+import { HTML_SECURITY_HEADERS, isAdmin, isAdminOperator, json, readBody, serviceDisabled, type HttpCtx } from "./httpUtils.ts";
 
 export type SignerAction = "viewed" | "signed" | "declined";
 export type SignerStatus = "pending" | SignerAction;
@@ -262,6 +262,13 @@ export function handleSignRequests(req: IncomingMessage, res: ServerResponse, ur
   const p = url.pathname;
   if (p !== "/sign-requests" && !p.startsWith("/sign-requests/") && p !== "/open/sign") {
     return false;
+  }
+
+  if (req.method !== "OPTIONS" && !ctx.services.isEnabled("redline")) {
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("vary", "origin");
+    serviceDisabled(res, "redline");
+    return true;
   }
 
   if (p === "/open/sign" && req.method === "GET") {

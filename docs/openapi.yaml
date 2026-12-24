@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.16"
+  version: "0.2.17"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -708,3 +708,26 @@ paths:
       responses:
         "207":
           description: Multi-Status vCard contacts
+  /admin/services:
+    get:
+      summary: List toggleable server services, effective states, and override sources
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Service toggle status list
+        "401":
+          description: Unauthorized
+    put:
+      summary: Enable, disable, or reset (null) one or more services live without restart
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Updated service toggle list
+        "400":
+          description: Invalid service key or payload
+        "401":
+          description: Unauthorized
+        "403":
+          description: Read-only admin token or host-locked service
