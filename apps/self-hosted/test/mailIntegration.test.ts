@@ -379,6 +379,97 @@ test("Sequence schedule milestones & deadlines export to /caldav/team/ VEVENTs w
   }
 });
 
+test("A5-synced Sequence sheets with empty derived start/finish emit CalDAV VEVENTs from authored date columns", async () => {
+  const { SqliteStore } = await import("@amalgative/storage");
+  const dir = mkdtempSync(join(tmpdir(), "amed-mail-seq-a5-cal-"));
+  const dbPath = join(dir, "rooms.db");
+  const store = new SqliteStore(dbPath);
+  await store.saveSnapshot("proj-a5/sched1", {
+    room: "proj-a5/sched1",
+    clock: 1,
+    markups: {},
+    layers: {},
+    sheet: {
+      "sheet-main": {
+        rows: [
+          { kind: "row", sheetId: "sheet-main", rowId: "r-dead", parentId: null, order: "a", ts: 1, author: "alice" },
+          { kind: "row", sheetId: "sheet-main", rowId: "r-cons", parentId: null, order: "b", ts: 1, author: "alice" },
+          { kind: "row", sheetId: "sheet-main", rowId: "r-act", parentId: null, order: "c", ts: 1, author: "alice" },
+          { kind: "row", sheetId: "sheet-main", rowId: "r-base", parentId: null, order: "d", ts: 1, author: "alice" },
+          { kind: "row", sheetId: "sheet-main", rowId: "r-cust", parentId: null, order: "e", ts: 1, author: "alice" },
+        ],
+        columns: [
+          { kind: "column", sheetId: "sheet-main", columnId: "c-name", value: { name: "Task Name", system: "name" }, ts: 1, author: "alice" },
+          // Empty derived columns placed FIRST — must never shadow authored columns below
+          { kind: "column", sheetId: "sheet-main", columnId: "c-start", value: { name: "Start", system: "start" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-finish", value: { name: "Finish", system: "finish" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-deadline", value: { name: "Deadline", system: "deadline" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-constraint", value: { name: "Constraint Date", system: "constraintDate" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-act-start", value: { name: "Actual Start", system: "actualStart" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-act-finish", value: { name: "Actual Finish", system: "actualFinish" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-base-start", value: { name: "Baseline Start", system: "baselineStart" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-base-finish", value: { name: "Baseline Finish", system: "baselineFinish" }, ts: 1, author: "alice" },
+          { kind: "column", sheetId: "sheet-main", columnId: "c-custom", value: { name: "Inspection Date", type: "date" }, ts: 1, author: "alice" },
+        ],
+        cells: [
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-dead", columnId: "c-name", value: "Deadline Task", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-dead", columnId: "c-deadline", value: "2027-02-10", ts: 1, author: "alice" },
+
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-cons", columnId: "c-name", value: "Constraint Task", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-cons", columnId: "c-constraint", value: "2027-02-14", ts: 1, author: "alice" },
+
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-act", columnId: "c-name", value: "Actual Pour", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-act", columnId: "c-act-start", value: "2027-03-01", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-act", columnId: "c-act-finish", value: "2027-03-04", ts: 1, author: "alice" },
+
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-base", columnId: "c-name", value: "Baseline Framing", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-base", columnId: "c-base-start", value: "2027-04-10", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-base", columnId: "c-base-finish", value: "2027-04-15", ts: 1, author: "alice" },
+
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-cust", columnId: "c-name", value: "City Inspection", ts: 1, author: "alice" },
+          { kind: "cell", sheetId: "sheet-main", rowId: "r-cust", columnId: "c-custom", value: "2027-05-02", ts: 1, author: "alice" },
+        ],
+        derivedColumnIds: ["c-start", "c-finish"],
+      },
+    },
+  });
+  await store.close();
+
+  const server = await startSelfHostedServer(baseConfig(dir));
+  const base = server.url.replace(/^ws/, "http");
+  try {
+    const rep = await fetch(`${base}/caldav/team/`, {
+      method: "REPORT",
+      headers: { authorization: "Bearer mail-int-admin" },
+    });
+    assert.equal(rep.status, 207);
+    const xml = await rep.text();
+
+    assert.ok(xml.includes("SUMMARY:Milestone: Deadline Task"));
+    assert.ok(xml.includes("DTSTART;VALUE=DATE:20270210"));
+    assert.ok(xml.includes("DTEND;VALUE=DATE:20270211"));
+
+    assert.ok(xml.includes("SUMMARY:Milestone: Constraint Task"));
+    assert.ok(xml.includes("DTSTART;VALUE=DATE:20270214"));
+    assert.ok(xml.includes("DTEND;VALUE=DATE:20270215"));
+
+    assert.ok(xml.includes("SUMMARY:Schedule: Actual Pour"));
+    assert.ok(xml.includes("DTSTART;VALUE=DATE:20270301"));
+    assert.ok(xml.includes("DTEND;VALUE=DATE:20270305"));
+
+    assert.ok(xml.includes("SUMMARY:Schedule: Baseline Framing"));
+    assert.ok(xml.includes("DTSTART;VALUE=DATE:20270410"));
+    assert.ok(xml.includes("DTEND;VALUE=DATE:20270416"));
+
+    assert.ok(xml.includes("SUMMARY:Milestone: City Inspection"));
+    assert.ok(xml.includes("DTSTART;VALUE=DATE:20270502"));
+    assert.ok(xml.includes("DTEND;VALUE=DATE:20270503"));
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("session-authenticated Mail flows: /me/spaces isolation, PlanRoom/DraftSpace uploads, optional documentSha256, and X-Amalgative-* SMTP headers", async () => {
   const smtp = await fakeSmtpRelay();
   const dir = mkdtempSync(join(tmpdir(), "amed-mail-sess-"));

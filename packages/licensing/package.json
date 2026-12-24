@@ -1,6 +1,6 @@
 {
   "name": "@amalgative/licensing",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "private": true,
   "type": "module",
   "description": "Signed entitlement keys + license/seat gates for Amalgative servers.",

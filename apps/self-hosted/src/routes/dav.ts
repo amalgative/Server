@@ -193,25 +193,37 @@ async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
     for (const [sheetId, sheetState] of Object.entries(snap.sheet)) {
       if (seqCount >= MAX_SEQ_EVENTS) break;
       let titleCol: string | null = null;
-      let startCol: string | null = null;
-      let finishCol: string | null = null;
       let durationCol: string | null = null;
       let milestoneCol: string | null = null;
 
+      // Collect candidate date columns in priority buckets so empty A5-derived
+      // `system: "start"` / `system: "finish"` columns never shadow authored dates.
+      const startDirect: string[] = [];
+      const actualStart: string[] = [];
+      const baselineStart: string[] = [];
+      const finishDirect: string[] = [];
+      const deadlineCols: string[] = [];
+      const actualFinish: string[] = [];
+      const baselineFinish: string[] = [];
+      const constraintDateCols: string[] = [];
+      const customDateCols: string[] = [];
+      const assignedDateCols = new Set<string>();
+      const pushUnique = (list: string[], cid: string): void => {
+        if (!assignedDateCols.has(cid)) {
+          assignedDateCols.add(cid);
+          list.push(cid);
+        }
+      };
+
       for (const colOp of sheetState.columns ?? []) {
         if (!colOp.value || typeof colOp.value !== "object") continue;
-        const v = colOp.value as { system?: unknown; name?: unknown };
+        const v = colOp.value as { system?: unknown; name?: unknown; type?: unknown };
         const sys = typeof v.system === "string" ? v.system : "";
         const name = typeof v.name === "string" ? v.name.trim() : "";
+        const colType = typeof v.type === "string" ? v.type.trim().toLowerCase() : "";
         const cid = colOp.columnId;
         if (!titleCol && (sys === "name" || sys === "task" || sys === "title" || /^(task|name|title|milestone|activity)$/i.test(name) || /^(name|title|task)$/i.test(cid))) {
           titleCol = cid;
-        }
-        if (!startCol && (sys === "start" || /^(start|begin)/i.test(name) || /^(start|begin)/i.test(cid))) {
-          startCol = cid;
-        }
-        if (!finishCol && (sys === "finish" || /^(finish|end|due|deadline|target)/i.test(name) || /^(finish|end|due|deadline|target)/i.test(cid))) {
-          finishCol = cid;
         }
         if (!durationCol && (sys === "duration" || /^duration$/i.test(name) || /^duration$/i.test(cid))) {
           durationCol = cid;
@@ -219,19 +231,44 @@ async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
         if (!milestoneCol && (sys === "milestone" || /^milestone$/i.test(name) || /^milestone$/i.test(cid))) {
           milestoneCol = cid;
         }
+
+        if (sys === "actualStart" || /^actual[\s_-]?start/i.test(name) || /^actual[\s_-]?start/i.test(cid)) {
+          pushUnique(actualStart, cid);
+        } else if (sys === "baselineStart" || /^baseline[\s_-]?start/i.test(name) || /^baseline[\s_-]?start/i.test(cid)) {
+          pushUnique(baselineStart, cid);
+        } else if (sys === "actualFinish" || /^actual[\s_-]?finish/i.test(name) || /^actual[\s_-]?finish/i.test(cid)) {
+          pushUnique(actualFinish, cid);
+        } else if (sys === "baselineFinish" || /^baseline[\s_-]?finish/i.test(name) || /^baseline[\s_-]?finish/i.test(cid)) {
+          pushUnique(baselineFinish, cid);
+        } else if (sys === "constraintDate" || /^constraint[\s_-]?date/i.test(name) || /^constraint[\s_-]?date/i.test(cid)) {
+          pushUnique(constraintDateCols, cid);
+        } else if (sys === "deadline" || /^(deadline|due|target)/i.test(name) || /^(deadline|due|target)/i.test(cid)) {
+          pushUnique(deadlineCols, cid);
+        } else if (sys === "start" || /^(start|begin)/i.test(name) || /^(start|begin)/i.test(cid)) {
+          pushUnique(startDirect, cid);
+        } else if (sys === "finish" || /^(finish|end)/i.test(name) || /^(finish|end)/i.test(cid)) {
+          pushUnique(finishDirect, cid);
+        } else if (colType === "date") {
+          pushUnique(customDateCols, cid);
+        }
       }
       // Fallback heuristics when column definitions are omitted
       if (!titleCol) {
         const c = sheetState.cells.find((x) => /^(name|title|task)$/i.test(x.columnId));
         if (c) titleCol = c.columnId;
       }
-      if (!startCol) {
-        const c = sheetState.cells.find((x) => /^(start|begin)/i.test(x.columnId));
-        if (c) startCol = c.columnId;
-      }
-      if (!finishCol) {
-        const c = sheetState.cells.find((x) => /^(finish|end|due|deadline|target)/i.test(x.columnId));
-        if (c) finishCol = c.columnId;
+      if (assignedDateCols.size === 0) {
+        for (const x of sheetState.cells) {
+          const cid = x.columnId;
+          if (/^actual[\s_-]?start/i.test(cid)) pushUnique(actualStart, cid);
+          else if (/^baseline[\s_-]?start/i.test(cid)) pushUnique(baselineStart, cid);
+          else if (/^actual[\s_-]?finish/i.test(cid)) pushUnique(actualFinish, cid);
+          else if (/^baseline[\s_-]?finish/i.test(cid)) pushUnique(baselineFinish, cid);
+          else if (/^constraint[\s_-]?date/i.test(cid)) pushUnique(constraintDateCols, cid);
+          else if (/^(deadline|due|target)/i.test(cid)) pushUnique(deadlineCols, cid);
+          else if (/^(start|begin)/i.test(cid)) pushUnique(startDirect, cid);
+          else if (/^(finish|end)/i.test(cid)) pushUnique(finishDirect, cid);
+        }
       }
       if (!durationCol) {
         const c = sheetState.cells.find((x) => /^duration$/i.test(x.columnId));
@@ -252,13 +289,54 @@ async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
         rm.set(cell.columnId, cell.value);
       }
 
+      const firstDate = (cols: string[], rm: Map<string, unknown>): { allDay: boolean; ms: number; dateStr?: string } | null => {
+        for (const cid of cols) {
+          const parsed = parseSequenceDate(rm.get(cid));
+          if (parsed) return parsed;
+        }
+        return null;
+      };
+
       for (const row of sheetState.rows) {
         if (seqCount >= MAX_SEQ_EVENTS) break;
         const rm = cellsByRow.get(row.rowId);
         if (!rm) continue;
-        const startParsed = startCol ? parseSequenceDate(rm.get(startCol)) : null;
-        const finishParsed = finishCol ? parseSequenceDate(rm.get(finishCol)) : null;
+
+        let startSource: "direct" | "actual" | "baseline" | null = null;
+        let startParsed = firstDate(startDirect, rm);
+        if (startParsed) startSource = "direct";
+        else if ((startParsed = firstDate(actualStart, rm))) startSource = "actual";
+        else if ((startParsed = firstDate(baselineStart, rm))) startSource = "baseline";
+
+        const finishCandidates =
+          startSource === "baseline"
+            ? [...finishDirect, ...baselineFinish, ...deadlineCols, ...actualFinish, ...constraintDateCols]
+            : startSource === "actual"
+              ? [...finishDirect, ...actualFinish, ...deadlineCols, ...baselineFinish, ...constraintDateCols]
+              : [...finishDirect, ...deadlineCols, ...actualFinish, ...baselineFinish, ...constraintDateCols];
+        let finishParsed = firstDate(finishCandidates, rm);
+
+        if (!startParsed && !finishParsed && customDateCols.length > 0) {
+          const hits: Array<{ allDay: boolean; ms: number; dateStr?: string }> = [];
+          for (const cid of customDateCols) {
+            const parsed = parseSequenceDate(rm.get(cid));
+            if (parsed) hits.push(parsed);
+            if (hits.length >= 2) break;
+          }
+          if (hits.length === 1) {
+            finishParsed = hits[0]!;
+          } else if (hits.length >= 2 && hits[1]!.ms >= hits[0]!.ms) {
+            startParsed = hits[0]!;
+            finishParsed = hits[1]!;
+          } else if (hits.length >= 2) {
+            finishParsed = hits[0]!;
+          }
+        }
         if (!startParsed && !finishParsed) continue;
+        // Clamp RFC 5545 DTEND >= DTSTART if mismatched authored columns invert dates.
+        if (startParsed && finishParsed && finishParsed.ms < startParsed.ms) {
+          finishParsed = startParsed;
+        }
 
         const rawTitle = titleCol ? rm.get(titleCol) : null;
         const label = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim() : row.rowId;

@@ -2,6 +2,11 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.18
+
+### Fixed
+- **Sequence CalDAV export for A5-synced schedules (`/caldav/team/`):** Replaced single `start`/`finish` column binding in `routes/dav.ts` with prioritized candidate date-column buckets so empty derived `start` / `finish` columns (never written over the sync wire under Sequence A5) no longer shadow authored date columns (`deadline`, `constraintDate`, `actualStart`/`actualFinish`, `baselineStart`/`baselineFinish`, or custom `type: "date"` columns). Also clamped `DTEND >= DTSTART` when authored dates invert.
+
 ## 0.2.17
 
 ### Added
