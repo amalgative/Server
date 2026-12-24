@@ -207,6 +207,35 @@ export interface SignRequestRow {
   updatedAt: number;
 }
 
+/** Persisted self-hosted 24/7 mail auto-reply rule (encrypted IMAP/SMTP passwords). */
+export interface MailAutoReplyRuleRecord {
+  ownerId: string;
+  email: string;
+  displayName: string;
+  enabled: boolean;
+  enabledAt: number;
+  startUtc: number | null;
+  endUtc: number | null;
+  subject: string;
+  body: string;
+  cooldownDays: number;
+  contactsOnly: boolean;
+  allowedContacts: string[];
+  imapHost: string;
+  imapPort: number;
+  imapTls: "implicit" | "starttls";
+  imapUser: string;
+  imapPassEnc: string | null;
+  smtpHost: string;
+  smtpPort: number;
+  smtpTls: "implicit" | "starttls";
+  smtpUser: string;
+  smtpPassEnc: string | null;
+  lastPollAt: number | null;
+  lastError: string | null;
+  updatedAt: number;
+}
+
 export class SqliteStore
   implements RoomStore, DraftStore, PermissionStore, PublishedLinkStore, PublishedArtifactStore, SheetHistoryStore, HuddleStore, PlanroomStore, ChatStore
 {
@@ -652,6 +681,43 @@ export class SqliteStore
         last_status      INTEGER,
         last_error       TEXT
       );
+      CREATE TABLE IF NOT EXISTS mail_auto_reply_rules (
+        owner_id         TEXT NOT NULL,
+        email            TEXT NOT NULL,
+        display_name     TEXT NOT NULL DEFAULT '',
+        enabled          INTEGER NOT NULL DEFAULT 0,
+        enabled_at       INTEGER NOT NULL DEFAULT 0,
+        start_utc        INTEGER,
+        end_utc          INTEGER,
+        subject          TEXT NOT NULL DEFAULT '',
+        body             TEXT NOT NULL DEFAULT '',
+        cooldown_days    INTEGER NOT NULL DEFAULT 7,
+        contacts_only    INTEGER NOT NULL DEFAULT 0,
+        allowed_contacts TEXT NOT NULL DEFAULT '[]',
+        imap_host        TEXT NOT NULL DEFAULT '',
+        imap_port        INTEGER NOT NULL DEFAULT 993,
+        imap_tls         TEXT NOT NULL DEFAULT 'implicit',
+        imap_user        TEXT NOT NULL DEFAULT '',
+        imap_pass_enc    TEXT,
+        smtp_host        TEXT NOT NULL DEFAULT '',
+        smtp_port        INTEGER NOT NULL DEFAULT 465,
+        smtp_tls         TEXT NOT NULL DEFAULT 'implicit',
+        smtp_user        TEXT NOT NULL DEFAULT '',
+        smtp_pass_enc    TEXT,
+        last_poll_at     INTEGER,
+        last_error       TEXT,
+        updated_at       INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, email)
+      );
+      CREATE TABLE IF NOT EXISTS mail_auto_reply_log (
+        owner_id      TEXT NOT NULL,
+        account_email TEXT NOT NULL,
+        sender_addr   TEXT NOT NULL,
+        source_uid    TEXT NOT NULL DEFAULT '',
+        replied_at    INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, account_email, sender_addr)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mail_auto_reply_log_acct ON mail_auto_reply_log (owner_id, account_email);
     `);
     /* ⚠ A database created by an earlier build of this branch has `huddles` without the
        column; CREATE IF NOT EXISTS does not add it. Idempotent: checked, then added once. */
@@ -2643,6 +2709,161 @@ export class SqliteStore
     return { challenges, sessions, audit };
   }
 
+  // ── Mail Auto-Reply (self-hosted 24/7 relay for Amalgative Mail) ──────────
+  getMailAutoReplyRule(ownerId: string, email: string): MailAutoReplyRuleRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM mail_auto_reply_rules WHERE owner_id = ? AND email = ?")
+      .get(ownerId, email) as MailAutoReplyDbRow | undefined;
+    return row ? mailAutoReplyFromRow(row) : null;
+  }
+
+  listEnabledMailAutoReplyRules(): MailAutoReplyRuleRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM mail_auto_reply_rules WHERE enabled = 1 ORDER BY updated_at ASC")
+      .all() as MailAutoReplyDbRow[];
+    return rows.map(mailAutoReplyFromRow);
+  }
+
+  upsertMailAutoReplyRule(rec: MailAutoReplyRuleRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO mail_auto_reply_rules (
+           owner_id, email, display_name, enabled, enabled_at, start_utc, end_utc,
+           subject, body, cooldown_days, contacts_only, allowed_contacts,
+           imap_host, imap_port, imap_tls, imap_user, imap_pass_enc,
+           smtp_host, smtp_port, smtp_tls, smtp_user, smtp_pass_enc,
+           last_poll_at, last_error, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(owner_id, email) DO UPDATE SET
+           display_name     = excluded.display_name,
+           enabled          = excluded.enabled,
+           enabled_at       = excluded.enabled_at,
+           start_utc        = excluded.start_utc,
+           end_utc          = excluded.end_utc,
+           subject          = excluded.subject,
+           body             = excluded.body,
+           cooldown_days    = excluded.cooldown_days,
+           contacts_only    = excluded.contacts_only,
+           allowed_contacts = excluded.allowed_contacts,
+           imap_host        = excluded.imap_host,
+           imap_port        = excluded.imap_port,
+           imap_tls         = excluded.imap_tls,
+           imap_user        = excluded.imap_user,
+           imap_pass_enc    = excluded.imap_pass_enc,
+           smtp_host        = excluded.smtp_host,
+           smtp_port        = excluded.smtp_port,
+           smtp_tls         = excluded.smtp_tls,
+           smtp_user        = excluded.smtp_user,
+           smtp_pass_enc    = excluded.smtp_pass_enc,
+           last_poll_at     = excluded.last_poll_at,
+           last_error       = excluded.last_error,
+           updated_at       = excluded.updated_at`,
+      )
+      .run(
+        rec.ownerId,
+        rec.email,
+        rec.displayName,
+        rec.enabled ? 1 : 0,
+        rec.enabledAt,
+        rec.startUtc,
+        rec.endUtc,
+        rec.subject,
+        rec.body,
+        rec.cooldownDays,
+        rec.contactsOnly ? 1 : 0,
+        JSON.stringify(rec.allowedContacts),
+        rec.imapHost,
+        rec.imapPort,
+        rec.imapTls,
+        rec.imapUser,
+        rec.imapPassEnc,
+        rec.smtpHost,
+        rec.smtpPort,
+        rec.smtpTls,
+        rec.smtpUser,
+        rec.smtpPassEnc,
+        rec.lastPollAt,
+        rec.lastError,
+        rec.updatedAt,
+      );
+  }
+
+  updateMailAutoReplyPollStatus(
+    ownerId: string,
+    email: string,
+    status: { lastPollAt: number; lastError: string | null },
+  ): void {
+    this.db
+      .prepare("UPDATE mail_auto_reply_rules SET last_poll_at = ?, last_error = ? WHERE owner_id = ? AND email = ?")
+      .run(status.lastPollAt, status.lastError, ownerId, email);
+  }
+
+  deleteMailAutoReplyRule(ownerId: string, email: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare("DELETE FROM mail_auto_reply_log WHERE owner_id = ? AND account_email = ?")
+        .run(ownerId, email);
+      const info = this.db
+        .prepare("DELETE FROM mail_auto_reply_rules WHERE owner_id = ? AND email = ?")
+        .run(ownerId, email);
+      this.db.exec("COMMIT");
+      return Number(info.changes) > 0;
+    } catch (e) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+      throw e;
+    }
+  }
+
+  getMailAutoReplyLogEntry(
+    ownerId: string,
+    accountEmail: string,
+    senderAddr: string,
+  ): { repliedAt: number } | null {
+    const row = this.db
+      .prepare(
+        "SELECT replied_at FROM mail_auto_reply_log WHERE owner_id = ? AND account_email = ? AND sender_addr = ?",
+      )
+      .get(ownerId, accountEmail, senderAddr) as { replied_at: number } | undefined;
+    return row ? { repliedAt: row.replied_at } : null;
+  }
+
+  recordMailAutoReplySent(
+    ownerId: string,
+    accountEmail: string,
+    senderAddr: string,
+    sourceUid: string,
+    repliedAt: number,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO mail_auto_reply_log (owner_id, account_email, sender_addr, source_uid, replied_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(owner_id, account_email, sender_addr) DO UPDATE SET
+           source_uid = excluded.source_uid,
+           replied_at = excluded.replied_at`,
+      )
+      .run(ownerId, accountEmail, senderAddr, sourceUid, repliedAt);
+  }
+
+  countMailAutoReplyLog(ownerId: string, accountEmail: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM mail_auto_reply_log WHERE owner_id = ? AND account_email = ?")
+      .get(ownerId, accountEmail) as { n: number };
+    return Number(row.n);
+  }
+
+  clearMailAutoReplyLog(ownerId: string, accountEmail: string): number {
+    const info = this.db
+      .prepare("DELETE FROM mail_auto_reply_log WHERE owner_id = ? AND account_email = ?")
+      .run(ownerId, accountEmail);
+    return Number(info.changes);
+  }
+
   async close(): Promise<void> {
     try {
       this.db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
@@ -2934,5 +3155,72 @@ function draftAssetFromRow(r: DraftAssetRow): DraftSpaceAssetRecord {
     bytes: r.bytes,
     uploadedBy: r.uploaded_by,
     uploadedAt: r.uploaded_at,
+  };
+}
+
+type MailAutoReplyDbRow = {
+  owner_id: string;
+  email: string;
+  display_name: string;
+  enabled: number;
+  enabled_at: number;
+  start_utc: number | null;
+  end_utc: number | null;
+  subject: string;
+  body: string;
+  cooldown_days: number;
+  contacts_only: number;
+  allowed_contacts: string;
+  imap_host: string;
+  imap_port: number;
+  imap_tls: string;
+  imap_user: string;
+  imap_pass_enc: string | null;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_tls: string;
+  smtp_user: string;
+  smtp_pass_enc: string | null;
+  last_poll_at: number | null;
+  last_error: string | null;
+  updated_at: number;
+};
+
+function mailAutoReplyFromRow(r: MailAutoReplyDbRow): MailAutoReplyRuleRecord {
+  let allowedContacts: string[] = [];
+  try {
+    const parsed = JSON.parse(r.allowed_contacts);
+    if (Array.isArray(parsed)) {
+      allowedContacts = parsed.filter((x): x is string => typeof x === "string");
+    }
+  } catch {
+    allowedContacts = [];
+  }
+  return {
+    ownerId: r.owner_id,
+    email: r.email,
+    displayName: r.display_name,
+    enabled: r.enabled !== 0,
+    enabledAt: r.enabled_at,
+    startUtc: r.start_utc,
+    endUtc: r.end_utc,
+    subject: r.subject,
+    body: r.body,
+    cooldownDays: r.cooldown_days,
+    contactsOnly: r.contacts_only !== 0,
+    allowedContacts,
+    imapHost: r.imap_host,
+    imapPort: r.imap_port,
+    imapTls: r.imap_tls === "starttls" ? "starttls" : "implicit",
+    imapUser: r.imap_user,
+    imapPassEnc: r.imap_pass_enc,
+    smtpHost: r.smtp_host,
+    smtpPort: r.smtp_port,
+    smtpTls: r.smtp_tls === "starttls" ? "starttls" : "implicit",
+    smtpUser: r.smtp_user,
+    smtpPassEnc: r.smtp_pass_enc,
+    lastPollAt: r.last_poll_at,
+    lastError: r.last_error,
+    updatedAt: r.updated_at,
   };
 }

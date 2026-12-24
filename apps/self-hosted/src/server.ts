@@ -84,6 +84,8 @@ import { handleAdminHttp } from "./routes/admin.ts";
 import { handleMcpHttp } from "./routes/mcp.ts";
 import { handleSignRequests } from "./routes/signRequests.ts";
 import { handleOpenResource } from "./routes/openResource.ts";
+import { handleMailAutoReplyHttp } from "./routes/mailAutoReply.ts";
+import { createMailAutoReplyService } from "./mailAutoReply.ts";
 
 export interface ServerHandle {
   url: string;
@@ -102,6 +104,7 @@ export interface SelfHostedExtensions {
   handleExtraHttp?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean;
   extraDirectoryMembers?: () => Promise<Array<{ id: string; role: string; handle?: string | null }>>;
   checkStorageQuota?: (incomingBytes: number) => Promise<string | null> | string | null;
+  disableMailAutoReply?: boolean;
 }
 
 /** Build + start the server under Apache-2.0 (no license key required). */
@@ -256,6 +259,15 @@ export async function startSelfHostedServer(
 
   const stopPlanroomRetention = planrooms.startRetention();
   const stopSweeper = startSweeper(store, { rooms: manager });
+  const mailAutoReply = extensions?.disableMailAutoReply
+    ? undefined
+    : createMailAutoReplyService({
+        store,
+        secret,
+        pollIntervalSeconds: config.autoReplyPollSeconds ?? 60,
+        onLog: (level, msg) => emitLog(level, "mail-auto-reply", msg),
+      });
+  mailAutoReply?.start();
   const warnPurges = (): void =>
     void huddles.warnPurges().catch((e) => console.error(`[${NAME}] purge warnings failed: ${e instanceof Error ? e.message : String(e)}`));
   const warnTimer = setInterval(warnPurges, 60 * 60_000);
@@ -430,6 +442,8 @@ export async function startSelfHostedServer(
       logBuffer,
       adminEvents,
       uploads,
+      mailAutoReply,
+      mailAutoReplyDisabled: Boolean(extensions?.disableMailAutoReply),
     });
   const httpServer: Server = useTls
     ? createHttpsServer({ cert: readFileSync(config.tlsCertPath!), key: readFileSync(config.tlsKeyPath!) }, handler)
@@ -494,6 +508,7 @@ export async function startSelfHostedServer(
       if (mdnsHandle) await mdnsHandle.close();
       huddles.shutdown();
       planrooms.shutdown();
+      mailAutoReply?.shutdown();
       webhooks.shutdown();
       clearInterval(warnTimer);
       if (backupTimer) clearInterval(backupTimer);
@@ -620,6 +635,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
 
   if (ctx.uploads?.handleHttp(req, res, url)) return;
   if (handleDavAndSpaces(req, res, url, ctx)) return;
+  if (handleMailAutoReplyHttp(req, res, url, ctx)) return;
   if (handleSignRequests(req, res, url, ctx)) return;
   if (handleOpenResource(req, res, url, ctx)) return;
   if (p === "/planrooms" || p.startsWith("/planrooms/")) return handlePlanroomHttp(req, res, url, ctx);
@@ -883,6 +899,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
         carddavPath: "/carddav/directory/",
         spacesPath: "/me/spaces",
         mailShares: true,
+        autoReply: !ctx.mailAutoReplyDisabled,
       },
       auth: ctx.auth.publicConfig(),
       schemas: PRODUCT_SCHEMA_VERSIONS,

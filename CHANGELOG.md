@@ -2,6 +2,15 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.16
+
+### Added
+- **Self-hosted 24/7 Mail Auto-Reply (`/mail/auto-reply*`) for Amalgative Mail `v0.2.32+`:**
+  - Added `GET /mail/auto-reply?email=…`, `PUT /mail/auto-reply`, `DELETE /mail/auto-reply?email=…`, and `POST /mail/auto-reply/reset-log`, authenticated by vouched `ams_...` session or admin bearer and scoped per authenticated owner + email (`401` if unauthenticated).
+  - Stored per-account IMAP/SMTP passwords encrypted at rest with **AES-256-GCM** using an HKDF-derived key bound via AAD to `(ownerId, email, protocol)`. Passwords are optional on `PUT` (preserving existing encrypted credentials) and never returned in responses or logged in errors.
+  - Added a read-only IMAP4rev1 poller (`EXAMINE INBOX`, `BODY.PEEK[HEADER]`, implicit TLS or mandatory `STARTTLS`) and RFC 3834 loop-prevention worker with `[startUtc, endUtc]` windowing, `enabledAt - 60s` and 7-day retroactive guards, `contactsOnly` allowlist filtering, per-sender cooldown deduplication (`1..90` days), and `Auto-Submitted: auto-replied` / `X-Auto-Response-Suppress: All` headers.
+  - Added `disableMailAutoReply` extension hook (returning `403` on multi-tenant Cloud deployments so Cloud never stores raw mailbox credentials) and `mailIntegration.autoReply` on `GET /info`.
+
 ## 0.2.15
 
 ### Added & Improved

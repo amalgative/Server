@@ -19,6 +19,7 @@ import type { DraftSpaceService } from "../draftSpaces.ts";
 import type { HuddleService } from "../huddles.ts";
 import type { AdminEventBus, LogBuffer } from "../liveEvents.ts";
 import type { Mailer } from "../mail.ts";
+import type { MailAutoReplyService } from "../mailAutoReply.ts";
 import type { PlanroomService } from "../planrooms.ts";
 import type { UploadService } from "../uploads.ts";
 import type { WebhookService } from "../webhooks.ts";
@@ -60,6 +61,8 @@ export interface HttpCtx {
   logBuffer?: LogBuffer;
   adminEvents?: AdminEventBus;
   uploads?: UploadService;
+  mailAutoReply?: MailAutoReplyService;
+  mailAutoReplyDisabled?: boolean;
 }
 
 export const HTML_SECURITY_HEADERS: Record<string, string> = {

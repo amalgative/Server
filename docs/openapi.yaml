@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.15"
+  version: "0.2.16"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -618,6 +618,58 @@ paths:
           description: Accessible Plan Rooms, Draft Spaces, and flat spaces array
         "401":
           description: Unauthorized
+  /mail/auto-reply:
+    get:
+      summary: Fetch self-hosted 24/7 mail auto-reply rule (passwords never returned; 403 on multi-tenant Cloud)
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Auto-reply rule DTO
+        "401":
+          description: Unauthorized
+        "403":
+          description: Disabled on multi-tenant Cloud
+        "404":
+          description: No rule configured
+    put:
+      summary: Create or update a self-hosted 24/7 mail auto-reply rule (encrypts IMAP/SMTP passwords with AES-256-GCM)
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Saved auto-reply rule DTO
+        "401":
+          description: Unauthorized
+        "403":
+          description: Disabled on multi-tenant Cloud
+    delete:
+      summary: Delete a mail auto-reply rule, purge stored credentials, and clear its reply log
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Deleted
+        "401":
+          description: Unauthorized
+        "403":
+          description: Disabled on multi-tenant Cloud
+  /mail/auto-reply/reset-log:
+    post:
+      summary: Clear the sender deduplication log for a mail auto-reply rule
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Cleared count JSON
+        "401":
+          description: Unauthorized
+        "403":
+          description: Disabled on multi-tenant Cloud
   /mail-shares/{id}:
     get:
       summary: Download an uploaded large-attachment mail share (expires after 14 days)

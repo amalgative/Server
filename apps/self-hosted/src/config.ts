@@ -100,6 +100,8 @@ export interface SelfHostedConfig {
   blobDir?: string;
   /** `AMED_MDNS=1` — advertise `_amalgative._tcp.local` on the local LAN via multicast DNS. */
   mdns?: boolean;
+  /** `AMED_AUTO_REPLY_POLL_SECONDS` — background IMAP poll interval for 24/7 mail auto-reply (default 60; 0 disables timer). */
+  autoReplyPollSeconds?: number;
   /** Writable `server.env` path when running packaged or with `AMED_ENV_FILE`. */
   settingsFile?: string;
 }
@@ -165,6 +167,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SelfHostedConf
     auditRetentionDays: num(env.AMED_AUDIT_RETENTION_DAYS, 90),
     blobDir: (env.AMED_BLOB_DIR ?? "").trim() || undefined,
     mdns: env.AMED_MDNS === "1",
+    autoReplyPollSeconds: num(env.AMED_AUTO_REPLY_POLL_SECONDS, 60),
     settingsFile: (env.AMED_ENV_FILE ?? "").trim() || undefined,
   };
 }
