@@ -161,6 +161,51 @@ export interface ServiceToggleRecord {
   updatedBy: string;
 }
 
+/** Input event envelope stored in append-only `record_events`. */
+export interface RecordEventRowInput {
+  id: string;
+  device: string;
+  clock: number;
+  wallClock: string;
+  eventJson: string;
+}
+
+/** Stored metadata for an uploaded Amalgative Record document/photo blob. */
+export interface RecordBlobMeta {
+  workspace: string;
+  id: string;
+  blobKey: string;
+  contentType: string;
+  hint: string;
+  sizeBytes: number;
+  sha256: string;
+  createdAt: number;
+}
+
+/** Per-workspace summary exposed in `/admin/record-workspaces` and diagnostics. */
+export interface RecordWorkspaceSummary {
+  workspace: string;
+  eventCount: number;
+  lastSeq: number;
+  lastSyncedAt: number | null;
+  blobCount: number;
+  blobBytes: number;
+}
+
+/** Scoped, expiring, revocable external portal link (`Amalgative Record/src/portal/link.ts`). */
+export interface RecordPortalLinkRecord {
+  id: string;
+  workspace: string;
+  job: string;
+  binding: string;
+  tokenHash: string;
+  expires: string; // ISO YYYY-MM-DD (inclusive of last day)
+  revoked: string | null; // ISO YYYY-MM-DD or null
+  created: string; // ISO YYYY-MM-DD
+  openCount: number;
+  lastOpenedAt: number | null;
+}
+
 export interface DraftSpaceRecord {
   id: string;
   title: string;
@@ -732,6 +777,43 @@ export class SqliteStore
         updated_at  INTEGER NOT NULL,
         updated_by  TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS record_events (
+        workspace   TEXT NOT NULL,
+        id          TEXT NOT NULL,
+        device      TEXT NOT NULL,
+        clock       INTEGER NOT NULL,
+        wall_clock  TEXT NOT NULL,
+        seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_json  TEXT NOT NULL,
+        synced_at   INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(workspace, id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_record_events_ws_seq ON record_events (workspace, seq);
+      CREATE TABLE IF NOT EXISTS record_blobs (
+        workspace    TEXT NOT NULL,
+        id           TEXT NOT NULL,
+        blob_key     TEXT NOT NULL,
+        content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        hint         TEXT NOT NULL DEFAULT '',
+        size_bytes   INTEGER NOT NULL,
+        sha256       TEXT NOT NULL,
+        created_at   INTEGER NOT NULL,
+        PRIMARY KEY (workspace, id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_record_blobs_ws ON record_blobs (workspace);
+      CREATE TABLE IF NOT EXISTS record_portal_links (
+        id             TEXT PRIMARY KEY,
+        workspace      TEXT NOT NULL,
+        job            TEXT NOT NULL,
+        binding        TEXT NOT NULL,
+        token_hash     TEXT NOT NULL UNIQUE,
+        expires        TEXT NOT NULL,
+        revoked        TEXT,
+        created        TEXT NOT NULL,
+        open_count     INTEGER NOT NULL DEFAULT 0,
+        last_opened_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_record_portal_links_ws ON record_portal_links (workspace);
     `);
     /* ⚠ A database created by an earlier build of this branch has `huddles` without the
        column; CREATE IF NOT EXISTS does not add it. Idempotent: checked, then added once. */
@@ -2907,6 +2989,320 @@ export class SqliteStore
   deleteServiceToggle(key: string): boolean {
     const info = this.db.prepare("DELETE FROM server_services WHERE service_key = ?").run(key);
     return Number(info.changes) > 0;
+  }
+
+  // ── Amalgative Record append-only event log & blob metadata ───────────────
+  syncRecordEvents(
+    workspace: string,
+    incoming: readonly RecordEventRowInput[],
+    opts?: { sinceSeq?: number | null; nowMs?: number },
+  ): { accepted: number; totalEvents: number; cursor: string; events: unknown[] } {
+    const sinceSeq =
+      typeof opts?.sinceSeq === "number" && Number.isFinite(opts.sinceSeq) && opts.sinceSeq >= 0
+        ? Math.floor(opts.sinceSeq)
+        : null;
+    const nowMs = opts?.nowMs ?? Date.now();
+    const collidingIds = new Set<string>();
+    let accepted = 0;
+
+    this.inTransaction(() => {
+      const insert = this.db.prepare(
+        `INSERT OR IGNORE INTO record_events (workspace, id, device, clock, wall_clock, event_json, synced_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const getExisting = this.db.prepare(
+        "SELECT event_json FROM record_events WHERE workspace = ? AND id = ?",
+      );
+      for (const item of incoming) {
+        const info = insert.run(workspace, item.id, item.device, item.clock, item.wallClock, item.eventJson, nowMs);
+        if (Number(info.changes) > 0) {
+          accepted += 1;
+        } else {
+          const existing = getExisting.get(workspace, item.id) as { event_json: string } | undefined;
+          if (existing && existing.event_json !== item.eventJson) {
+            collidingIds.add(item.id);
+          }
+        }
+      }
+    });
+
+    const stats = this.db
+      .prepare("SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS max_seq FROM record_events WHERE workspace = ?")
+      .get(workspace) as { n: number; max_seq: number };
+
+    const rows = (
+      sinceSeq === null
+        ? this.db
+            .prepare("SELECT seq, id, event_json FROM record_events WHERE workspace = ? ORDER BY seq ASC")
+            .all(workspace)
+        : this.db
+            .prepare("SELECT seq, id, event_json FROM record_events WHERE workspace = ? AND seq > ? ORDER BY seq ASC")
+            .all(workspace, sinceSeq)
+    ) as { seq: number; id: string; event_json: string }[];
+
+    const includedIds = new Set(rows.map((r) => r.id));
+    if (collidingIds.size > 0) {
+      const fetchById = this.db.prepare(
+        "SELECT seq, id, event_json FROM record_events WHERE workspace = ? AND id = ?",
+      );
+      for (const cid of collidingIds) {
+        if (includedIds.has(cid)) continue;
+        const hit = fetchById.get(workspace, cid) as { seq: number; id: string; event_json: string } | undefined;
+        if (hit) {
+          rows.push(hit);
+          includedIds.add(hit.id);
+        }
+      }
+      rows.sort((a, b) => a.seq - b.seq);
+    }
+
+    const events: unknown[] = [];
+    for (const r of rows) {
+      try {
+        events.push(JSON.parse(r.event_json));
+      } catch {
+        /* skip corrupt JSON row */
+      }
+    }
+
+    return {
+      accepted,
+      totalEvents: Number(stats.n),
+      cursor: String(stats.max_seq),
+      events,
+    };
+  }
+
+  listRecordEvents(workspace: string, opts?: { sinceSeq?: number | null; limit?: number }): Array<{ seq: number; event: Record<string, unknown> }> {
+    const sinceSeq =
+      typeof opts?.sinceSeq === "number" && Number.isFinite(opts.sinceSeq) && opts.sinceSeq >= 0
+        ? Math.floor(opts.sinceSeq)
+        : null;
+    const limit = typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
+      ? Math.min(5000, Math.floor(opts.limit))
+      : 1000;
+    const rows = (
+      sinceSeq === null
+        ? this.db
+            .prepare("SELECT seq, event_json FROM record_events WHERE workspace = ? ORDER BY seq ASC LIMIT ?")
+            .all(workspace, limit)
+        : this.db
+            .prepare("SELECT seq, event_json FROM record_events WHERE workspace = ? AND seq > ? ORDER BY seq ASC LIMIT ?")
+            .all(workspace, sinceSeq, limit)
+    ) as { seq: number; event_json: string }[];
+    const out: Array<{ seq: number; event: Record<string, unknown> }> = [];
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.event_json);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          out.push({ seq: r.seq, event: parsed as Record<string, unknown> });
+        }
+      } catch {
+        /* skip corrupt JSON */
+      }
+    }
+    return out;
+  }
+
+  listRecordWorkspaces(): RecordWorkspaceSummary[] {
+    const evRows = this.db
+      .prepare(
+        `SELECT workspace, COUNT(*) AS event_count, COALESCE(MAX(seq), 0) AS last_seq, MAX(synced_at) AS last_synced_at
+         FROM record_events
+         GROUP BY workspace`,
+      )
+      .all() as { workspace: string; event_count: number; last_seq: number; last_synced_at: number | null }[];
+    const blobRows = this.db
+      .prepare(
+        `SELECT workspace, COUNT(*) AS blob_count, COALESCE(SUM(size_bytes), 0) AS blob_bytes, MAX(created_at) AS last_blob_at
+         FROM record_blobs
+         GROUP BY workspace`,
+      )
+      .all() as { workspace: string; blob_count: number; blob_bytes: number; last_blob_at: number | null }[];
+
+    const byWs = new Map<string, RecordWorkspaceSummary>();
+    for (const r of evRows) {
+      byWs.set(r.workspace, {
+        workspace: r.workspace,
+        eventCount: Number(r.event_count),
+        lastSeq: Number(r.last_seq),
+        lastSyncedAt: r.last_synced_at && r.last_synced_at > 0 ? Number(r.last_synced_at) : null,
+        blobCount: 0,
+        blobBytes: 0,
+      });
+    }
+    for (const r of blobRows) {
+      const cur = byWs.get(r.workspace);
+      if (cur) {
+        cur.blobCount = Number(r.blob_count);
+        cur.blobBytes = Number(r.blob_bytes);
+        if (r.last_blob_at && (!cur.lastSyncedAt || r.last_blob_at > cur.lastSyncedAt)) {
+          cur.lastSyncedAt = Number(r.last_blob_at);
+        }
+      } else {
+        byWs.set(r.workspace, {
+          workspace: r.workspace,
+          eventCount: 0,
+          lastSeq: 0,
+          lastSyncedAt: r.last_blob_at ? Number(r.last_blob_at) : null,
+          blobCount: Number(r.blob_count),
+          blobBytes: Number(r.blob_bytes),
+        });
+      }
+    }
+    return [...byWs.values()].sort((a, b) => (b.lastSyncedAt ?? 0) - (a.lastSyncedAt ?? 0) || a.workspace.localeCompare(b.workspace));
+  }
+
+  recordTotals(): { workspaceCount: number; eventCount: number; blobCount: number; blobBytes: number } {
+    const workspaces = this.listRecordWorkspaces();
+    let eventCount = 0;
+    let blobCount = 0;
+    let blobBytes = 0;
+    for (const w of workspaces) {
+      eventCount += w.eventCount;
+      blobCount += w.blobCount;
+      blobBytes += w.blobBytes;
+    }
+    return { workspaceCount: workspaces.length, eventCount, blobCount, blobBytes };
+  }
+
+  getRecordBlobMeta(workspace: string, id: string): RecordBlobMeta | null {
+    const r = this.db
+      .prepare(
+        "SELECT workspace, id, blob_key, content_type, hint, size_bytes, sha256, created_at FROM record_blobs WHERE workspace = ? AND id = ?",
+      )
+      .get(workspace, id) as
+      | {
+          workspace: string;
+          id: string;
+          blob_key: string;
+          content_type: string;
+          hint: string;
+          size_bytes: number;
+          sha256: string;
+          created_at: number;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      workspace: r.workspace,
+      id: r.id,
+      blobKey: r.blob_key,
+      contentType: r.content_type,
+      hint: r.hint,
+      sizeBytes: Number(r.size_bytes),
+      sha256: r.sha256,
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  upsertRecordBlobMeta(meta: RecordBlobMeta): boolean {
+    const info = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO record_blobs (workspace, id, blob_key, content_type, hint, size_bytes, sha256, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        meta.workspace,
+        meta.id,
+        meta.blobKey,
+        meta.contentType,
+        meta.hint,
+        meta.sizeBytes,
+        meta.sha256,
+        meta.createdAt,
+      );
+    return Number(info.changes) > 0;
+  }
+
+  // ── Amalgative Record scoped external portal links (§8 / link.ts) ─────────
+  createRecordPortalLink(link: Omit<RecordPortalLinkRecord, "openCount" | "lastOpenedAt">): void {
+    this.db
+      .prepare(
+        `INSERT INTO record_portal_links (id, workspace, job, binding, token_hash, expires, revoked, created, open_count, last_opened_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+      )
+      .run(link.id, link.workspace, link.job, link.binding, link.tokenHash, link.expires, link.revoked, link.created);
+  }
+
+  findRecordPortalLinkByHash(tokenHash: string): RecordPortalLinkRecord | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, workspace, job, binding, token_hash, expires, revoked, created, open_count, last_opened_at
+         FROM record_portal_links WHERE token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | {
+          id: string;
+          workspace: string;
+          job: string;
+          binding: string;
+          token_hash: string;
+          expires: string;
+          revoked: string | null;
+          created: string;
+          open_count: number;
+          last_opened_at: number | null;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      workspace: r.workspace,
+      job: r.job,
+      binding: r.binding,
+      tokenHash: r.token_hash,
+      expires: r.expires,
+      revoked: r.revoked,
+      created: r.created,
+      openCount: Number(r.open_count),
+      lastOpenedAt: r.last_opened_at === null ? null : Number(r.last_opened_at),
+    };
+  }
+
+  listRecordPortalLinks(workspace: string): RecordPortalLinkRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, workspace, job, binding, token_hash, expires, revoked, created, open_count, last_opened_at
+         FROM record_portal_links WHERE workspace = ? ORDER BY created DESC, id DESC`,
+      )
+      .all(workspace) as {
+      id: string;
+      workspace: string;
+      job: string;
+      binding: string;
+      token_hash: string;
+      expires: string;
+      revoked: string | null;
+      created: string;
+      open_count: number;
+      last_opened_at: number | null;
+    }[];
+    return rows.map((r) => ({
+      id: r.id,
+      workspace: r.workspace,
+      job: r.job,
+      binding: r.binding,
+      tokenHash: r.token_hash,
+      expires: r.expires,
+      revoked: r.revoked,
+      created: r.created,
+      openCount: Number(r.open_count),
+      lastOpenedAt: r.last_opened_at === null ? null : Number(r.last_opened_at),
+    }));
+  }
+
+  revokeRecordPortalLink(workspace: string, id: string, revokedDate: string): boolean {
+    const info = this.db
+      .prepare("UPDATE record_portal_links SET revoked = COALESCE(revoked, ?) WHERE workspace = ? AND id = ?")
+      .run(revokedDate, workspace, id);
+    return Number(info.changes) > 0;
+  }
+
+  recordRecordPortalOpen(id: string, atMs = Date.now()): void {
+    this.db
+      .prepare("UPDATE record_portal_links SET open_count = open_count + 1, last_opened_at = ? WHERE id = ?")
+      .run(atMs, id);
   }
 
   async close(): Promise<void> {

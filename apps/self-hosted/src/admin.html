@@ -1146,6 +1146,22 @@
           <p class="muted" id="mailSharesEmpty"></p>
           <p class="msg" id="mailSharesMsg" role="status"></p>
         </div>
+
+        <div class="card" id="recordWorkspacesCard">
+          <div class="card-head">
+            <h2>Record Workspaces <span class="count" id="recordWorkspaceCount"></span></h2>
+            <div class="row">
+              <button class="sm ghost" data-act="refresh-record-workspaces">Refresh</button>
+            </div>
+          </div>
+          <p class="lede muted">Synced Amalgative Record workspaces (<code>/record/workspaces/:ws/*</code> append-only event logs &amp; document/photo blobs).</p>
+          <div class="tablewrap"><table>
+            <thead><tr><th>Workspace</th><th>Events</th><th>Blobs</th><th>Blob Size</th><th>Last Sync</th></tr></thead>
+            <tbody id="recordWorkspacesBody"></tbody>
+          </table></div>
+          <p class="muted" id="recordWorkspacesEmpty"></p>
+          <p class="msg" id="recordWorkspacesMsg" role="status"></p>
+        </div>
       </section>
 
       <!-- Live Rooms & Members -->
@@ -1609,6 +1625,7 @@
     signRequests: [],
     uploads: [],
     mailShares: [],
+    recordWorkspaces: [],
     hosts: [],
     links: [],
     ownerTokens: [],
@@ -1751,7 +1768,7 @@
     $("autoRefreshBtn").classList.remove("hidden");
     $("inspectorToggleBtn").classList.remove("hidden");
     /* ⚠ Not awaited together with /admin/state: one list failing must not blank the rest. */
-    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadSignRequests(); loadUploads(); loadMailShares(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadServices(); loadSettings();
+    loadHosts(); loadHuddles(); loadPlanrooms(); loadDraftSpaces(); loadSignRequests(); loadUploads(); loadMailShares(); loadRecordWorkspaces(); loadMail(); loadLinks(); loadOwnerTokens(); loadAdminTokens(); loadPermissions(); loadChatRooms(); loadAuthSessions(); loadWebhooks(); loadAudit(); loadBackups(); loadLogs(); loadServices(); loadSettings();
     if (!sseCtrl) startSse();
 
     const acc = s.adminAccess || { kind: "root", actor: "admin" };
@@ -2669,6 +2686,28 @@
     if (!r.ok) return say("mailSharesMsg", refusal(r, "revoking mail share"), "err");
     say("mailSharesMsg", `Revoked mail share ${id}.`, "ok");
     loadMailShares();
+  }
+
+  async function loadRecordWorkspaces() {
+    const r = await call("/admin/record-workspaces");
+    if (!r.ok) return say("recordWorkspacesMsg", refusal(r, "loading Record workspaces"), "err");
+    lists.recordWorkspaces = Array.isArray(r.body && r.body.workspaces) ? r.body.workspaces : [];
+    renderRecordWorkspaces();
+  }
+
+  function renderRecordWorkspaces() {
+    const all = lists.recordWorkspaces;
+    renderIf("recordWorkspaces", [all], () => {
+      $("recordWorkspaceCount").textContent = `(${all.length})`;
+      $("recordWorkspacesEmpty").textContent = all.length ? "" : "No Amalgative Record workspaces synced yet.";
+      $("recordWorkspacesBody").innerHTML = all.map((w) => `<tr>
+        <td><b>${esc(w.workspace)}</b><span class="sub"><code>seq ${esc(String(w.lastSeq || 0))}</code></span></td>
+        <td>${esc(String(w.eventCount || 0))}</td>
+        <td>${esc(String(w.blobCount || 0))}</td>
+        <td>${fmtBytes(w.blobBytes || 0)}</td>
+        <td class="muted">${w.lastSyncedAt ? when(w.lastSyncedAt) : "—"}</td>
+      </tr>`).join("");
+    });
   }
 
   async function loadOwnerTokens() {
@@ -3885,6 +3924,7 @@
         case "abort-upload": return void abortUpload(btn, id);
         case "refresh-mail-shares": return void loadMailShares();
         case "revoke-mail-share": return void revokeMailShare(btn, id);
+        case "refresh-record-workspaces": return void loadRecordWorkspaces();
         case "issue-owner-token": return void issueOwnerToken(btn);
         case "revoke-owner-token": return void revokeOwnerToken(btn, id);
         case "issue-admin-token": return void issueAdminToken(btn);

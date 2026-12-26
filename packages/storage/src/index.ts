@@ -49,6 +49,10 @@ export {
   type SignRequestRow,
   type MailAutoReplyRuleRecord,
   type ServiceToggleRecord,
+  type RecordEventRowInput,
+  type RecordBlobMeta,
+  type RecordWorkspaceSummary,
+  type RecordPortalLinkRecord,
 } from "./sqlite.ts";
 export { hasChatStore, CHAT_PAGE_MAX, type ChatStore } from "./chat.ts";
 export { CloudStore } from "./cloud.ts";

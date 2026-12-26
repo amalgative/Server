@@ -17,7 +17,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rename
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { SqliteStore, LinkRateLimiter } from "@amalgative/storage";
+import { SqliteStore, LinkRateLimiter, type BlobStore } from "@amalgative/storage";
 import { LOGIN_HTML } from "./loginPage.ts";
 import { createHuddleService, loadOrCreateHuddleSecret } from "./huddles.ts";
 import { createPlanroomService, type PlanroomService } from "./planrooms.ts";
@@ -87,6 +87,7 @@ import { handleMcpHttp } from "./routes/mcp.ts";
 import { handleSignRequests } from "./routes/signRequests.ts";
 import { handleOpenResource } from "./routes/openResource.ts";
 import { handleMailAutoReplyHttp } from "./routes/mailAutoReply.ts";
+import { handleRecordHttp } from "./routes/record.ts";
 import { createMailAutoReplyService } from "./mailAutoReply.ts";
 
 export interface ServerHandle {
@@ -105,6 +106,8 @@ export interface SelfHostedExtensions {
   extraCapabilities?: Record<string, unknown>;
   handleExtraHttp?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean;
   extraDirectoryMembers?: () => Promise<Array<{ id: string; role: string; handle?: string | null }>>;
+  extraCalendarEvents?: () => Promise<Array<{ uid: string; summary: string; description?: string; date: string; endDate?: string; categories?: string }>>;
+  recordBlobStore?: BlobStore;
   checkStorageQuota?: (incomingBytes: number) => Promise<string | null> | string | null;
   disableMailAutoReply?: boolean;
 }
@@ -481,6 +484,9 @@ export async function startSelfHostedServer(
       extraCapabilities: extensions?.extraCapabilities,
       handleExtraHttp: extensions?.handleExtraHttp ?? null,
       extraDirectoryMembers: extensions?.extraDirectoryMembers,
+      extraCalendarEvents: extensions?.extraCalendarEvents,
+      recordBlobStore: extensions?.recordBlobStore,
+      checkStorageQuota: extensions?.checkStorageQuota,
       logBuffer,
       adminEvents,
       uploads,
@@ -681,6 +687,7 @@ function handleHttp(req: IncomingMessage, res: ServerResponse, ctx: HttpCtx): vo
   if (handleDavAndSpaces(req, res, url, ctx)) return;
   if (handleMailAutoReplyHttp(req, res, url, ctx)) return;
   if (handleSignRequests(req, res, url, ctx)) return;
+  if (handleRecordHttp(req, res, url, ctx)) return;
   if (handleOpenResource(req, res, url, ctx)) return;
   if (p === "/planrooms" || p.startsWith("/planrooms/")) return handlePlanroomHttp(req, res, url, ctx);
   if (p === "/draft-spaces" || p.startsWith("/draft-spaces/")) return handleDraftSpaceHttp(req, res, url, ctx);

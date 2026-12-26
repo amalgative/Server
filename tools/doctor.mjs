@@ -20,6 +20,8 @@ const TABLE_LIST = [
   "huddles",
   "planrooms",
   "draft_spaces",
+  "record_events",
+  "record_blobs",
   "blobs",
   "blob_external",
   "auth_sessions",

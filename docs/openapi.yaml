@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.18"
+  version: "0.2.19"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -731,3 +731,103 @@ paths:
           description: Unauthorized
         "403":
           description: Read-only admin token or host-locked service
+  /record/workspaces/{workspace}/events/sync:
+    post:
+      summary: Append-only set-union event-log sync for Amalgative Record
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Accepted event count, cursor, and workspace events after sinceCursor
+        "400":
+          description: Invalid workspace id, cursor, or event envelope
+        "403":
+          description: Host code, session token, or admin bearer required
+        "503":
+          description: Record service disabled
+  /record/workspaces/{workspace}/blobs/{id}:
+    put:
+      summary: Upload a content-addressed Amalgative Record document or photo blob
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "201":
+          description: Blob stored (idempotent if already present)
+        "403":
+          description: Host code, session token, or admin bearer required
+        "413":
+          description: Storage quota or max file size exceeded
+        "503":
+          description: Record service disabled
+    get:
+      summary: Download an Amalgative Record blob or redirect (302) to presigned S3/R2 URL
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Blob bytes with ETag and Content-Type
+        "302":
+          description: Redirect to presigned object-storage URL
+        "403":
+          description: Host code, session token, or admin bearer required
+        "404":
+          description: Blob not found
+        "503":
+          description: Record service disabled
+  /admin/record-workspaces:
+    get:
+      summary: List synced Amalgative Record workspaces with event/blob counts and last sync time
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Record workspace summaries and aggregate totals
+        "401":
+          description: Unauthorized
+  /record/workspaces/{workspace}/portal-links:
+    post:
+      summary: Create a scoped, expiring, opaque external portal link for one job and role binding (token shown once)
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "201":
+          description: Created portal link metadata, one-time token, and portalUrl
+        "400":
+          description: Invalid workspace, job, binding, or expires date
+        "403":
+          description: Host code, session token, or admin bearer required
+    get:
+      summary: List portal links for a Record workspace (omits token and tokenHash)
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Portal link list
+  /record/workspaces/{workspace}/portal-links/{id}/revoke:
+    post:
+      summary: Immediately revoke a Record portal link
+      security:
+        - SessionBearer: []
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Link revoked
+        "404":
+          description: Link not found
+  /record/portal/{token}:
+    get:
+      summary: Open a scoped Amalgative Record external portal link (opaque SHA-256 token, no account required)
+      responses:
+        "200":
+          description: Scoped job view (JSON or HTML)
+        "403":
+          description: Scope mismatch (wrong-scope)
+        "404":
+          description: Unknown token
+        "410":
+          description: Revoked or expired token

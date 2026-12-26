@@ -150,7 +150,7 @@ test("AMED_MAX_STORAGE_MB rejects oversized upload with 413 while admin abort cl
       AMED_DATA_DIR: join(tmpDir, "data"),
       AMED_ADMIN_TOKEN: "quota-admin",
       AMED_HOST_CODE: "quota-host",
-      AMED_MAX_STORAGE_MB: "1",
+      AMED_MAX_STORAGE_MB: "2",
       AMED_DEV: "1",
     }),
   );
@@ -171,7 +171,7 @@ test("AMED_MAX_STORAGE_MB rejects oversized upload with 413 while admin abort cl
       })
     ).json()) as { ticket: string };
 
-    // Exceeds 1 MB quota cap -> 413
+    // Exceeds 2 MB quota cap -> 413
     const over = await fetch(`${httpBase}/uploads`, {
       method: "POST",
       headers: { authorization: `Bearer ${jr.ticket}`, "content-type": "application/json" },
@@ -179,7 +179,7 @@ test("AMED_MAX_STORAGE_MB rejects oversized upload with 413 while admin abort cl
         target: "planroom",
         targetId: pr.planroomId,
         sha256: "a".repeat(64),
-        totalBytes: 2 * 1024 * 1024,
+        totalBytes: 3 * 1024 * 1024,
         name: "too-big.pdf",
       }),
     });

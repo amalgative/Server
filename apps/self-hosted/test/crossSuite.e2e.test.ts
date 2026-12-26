@@ -652,3 +652,373 @@ test("real Redline signRequestsClient, Redline resumableUpload, and Draft upload
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("real Amalgative Record server-client interoperates live against Amalgative Server", async (t) => {
+  const recordClientPath = siblingPath("amalgative_record/src/ipc/server-client.ts");
+  const recordStorePath = siblingPath("amalgative_record/src/docs/store.ts");
+  for (const p of [recordClientPath, recordStorePath]) {
+    if (!existsSync(p)) {
+      t.skip(`sibling repo missing: ${p}`);
+      return;
+    }
+  }
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "amed-record-e2e-"));
+  const dataDir = join(tmpDir, "data");
+  const blobDir = join(tmpDir, "blobs");
+  const clientMod = await bundleSiblingModule<{
+    discoverServer: (conn: { baseUrl: string; token?: string; hostCode?: string }) => Promise<{
+      reachable: boolean;
+      version: string | null;
+      services: Record<string, boolean>;
+      signRequestsEnabled: boolean;
+      recordSyncEnabled: boolean;
+      mailDavEnabled: boolean;
+      deepLinksEnabled: boolean;
+    }>;
+    syncEventLog: (
+      conn: { baseUrl: string; token?: string; hostCode?: string },
+      workspace: string,
+      localEvents: unknown[],
+      sinceCursor?: string | null,
+    ) => Promise<{
+      ok: boolean;
+      pushed: number;
+      pulled: Array<{ id: string; payload: unknown }>;
+      alreadyHeld: number;
+      conflicting: string[];
+      rejected: string[];
+      serverCursor: string | null;
+      error: string | null;
+    }>;
+    CachedRemoteDocStore: new (
+      local: { put(blob: Blob, hint?: string): Promise<{ id: string; type: string; size: number }>; get(id: string): Promise<Blob | null>; list(): Promise<unknown[]> },
+      conn: { baseUrl: string; token?: string; hostCode?: string },
+      workspace: string,
+    ) => { put(blob: Blob, hint?: string): Promise<{ id: string; type: string; size: number }>; get(id: string): Promise<Blob | null> };
+    createSignRequest: (
+      conn: { baseUrl: string; token?: string; hostCode?: string },
+      input: { title: string; documentName: string; documentSha256: string; createdBy: string; signers: Array<{ name: string; email: string }> },
+    ) => Promise<{ ok: boolean; envelope: { id: string } | null; manageKey: string | null; openSignUrl: string | null }>;
+    getSignRequest: (
+      conn: { baseUrl: string; token?: string; hostCode?: string },
+      reqId: string,
+      opts?: { manageKey?: string },
+    ) => Promise<{ ok: boolean; envelope: { id: string; status: string } | null; nextEligibleSignerIds: string[] }>;
+    sha256Hex: (bytes: Uint8Array) => Promise<string>;
+  }>(recordClientPath, tmpDir, "recordServerClient.mjs");
+
+  const storeMod = await bundleSiblingModule<{
+    MemoryDocs: new () => { put(blob: Blob, hint?: string): Promise<{ id: string; type: string; size: number }>; get(id: string): Promise<Blob | null>; list(): Promise<unknown[]> };
+  }>(recordStorePath, tmpDir, "recordDocStore.mjs");
+
+  const server = await startSelfHostedServer(
+    loadConfig({
+      AMED_SERVER_HOST: "127.0.0.1",
+      AMED_SERVER_PORT: "0",
+      AMED_DATA_DIR: dataDir,
+      AMED_BLOB_DIR: blobDir,
+      AMED_ADMIN_TOKEN: "rec-admin",
+      AMED_HOST_CODE: "rec-host-secret",
+      AMED_DEV: "1",
+    }),
+  );
+  const httpBase = server.url.replace(/^ws/, "http");
+  const conn = { baseUrl: httpBase, hostCode: "rec-host-secret" };
+  const adminHdr = { authorization: "Bearer rec-admin", "content-type": "application/json" };
+  const ws = "ws-acme";
+
+  try {
+    // 1. Discovery reports services.record: true and signRequests.enabled: true
+    const caps = await clientMod.discoverServer(conn);
+    assert.equal(caps.reachable, true);
+    assert.equal(caps.services.record, true);
+    assert.equal(caps.recordSyncEnabled, true);
+    assert.equal(caps.signRequestsEnabled, true);
+    assert.equal(caps.mailDavEnabled, true);
+    assert.equal(caps.deepLinksEnabled, true);
+
+    // 2. Auth guard refuses unauthenticated call when hostCode is set
+    const unauth = await fetch(`${httpBase}/record/workspaces/${ws}/events/sync`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspace: ws, events: [] }),
+    });
+    assert.equal(unauth.status, 403);
+
+    // 3. Two devices sync disjoint events via append-only union
+    const evA1 = {
+      id: "dev-a:1",
+      workspace: ws,
+      device: "dev-a",
+      clock: 1,
+      wallClock: "2026-12-25T10:00:00Z",
+      deps: [],
+      seenAt: {},
+      actor: "alice@acme.example",
+      subject: "contact/c1",
+      type: "contact.added",
+      payload: {
+        contact: "c1",
+        name: "Maya Concrete",
+        company: "Maya Concrete LLC",
+        trade: "Concrete",
+        email: "maya@concrete.example",
+        phone: "503-555-0100",
+        ccb: "123456",
+      },
+    };
+    const evB1 = {
+      id: "dev-b:1",
+      workspace: ws,
+      device: "dev-b",
+      clock: 1,
+      wallClock: "2026-12-25T10:01:00Z",
+      deps: [],
+      seenAt: {},
+      actor: "bob@acme.example",
+      subject: "job/j-42",
+      type: "record.deadline.recorded",
+      payload: {
+        process: "lien_notice",
+        title: "OR Right to Lien Notice",
+        deadline: "2027-01-12",
+        escalation: "2027-01-08",
+        authority: "ORS 87.021",
+      },
+    };
+    const evB2 = {
+      id: "dev-b:2",
+      workspace: ws,
+      device: "dev-b",
+      clock: 2,
+      wallClock: "2026-12-25T10:02:00Z",
+      deps: ["dev-a:1"],
+      seenAt: { "dev-a": 1 },
+      actor: "bob@acme.example",
+      subject: "contact/c1",
+      type: "contact.updated",
+      payload: {
+        contact: "c1",
+        phone: "503-555-0199",
+      },
+    };
+
+    const syncA1 = await clientMod.syncEventLog(conn, ws, [evA1]);
+    assert.equal(syncA1.ok, true, syncA1.error ?? "");
+    assert.equal(syncA1.pushed, 1);
+    assert.equal(syncA1.pulled.length, 0);
+    assert.ok(syncA1.serverCursor);
+
+    const syncB1 = await clientMod.syncEventLog(conn, ws, [evB1, evB2]);
+    assert.equal(syncB1.ok, true, syncB1.error ?? "");
+    assert.equal(syncB1.pushed, 2);
+    assert.deepEqual(syncB1.pulled.map((e) => e.id), ["dev-a:1"]);
+
+    // Device A pulls delta using sinceCursor
+    const syncA2 = await clientMod.syncEventLog(conn, ws, [evA1], syncA1.serverCursor);
+    assert.equal(syncA2.ok, true);
+    assert.equal(syncA2.pushed, 0);
+    assert.deepEqual(syncA2.pulled.map((e) => e.id).sort(), ["dev-b:1", "dev-b:2"]);
+
+    // Tampered duplicate id never overwrites server's stored event and surfaces conflict
+    const tamperedA1 = { ...evA1, payload: { ...evA1.payload, name: "EVIL OVERWRITE" } };
+    const syncTamper = await clientMod.syncEventLog(conn, ws, [tamperedA1]);
+    assert.equal(syncTamper.ok, true);
+    assert.equal(syncTamper.pushed, 0);
+    assert.deepEqual(syncTamper.conflicting, ["dev-a:1"]);
+
+    // Tampered duplicate also surfaces conflict during incremental sync (sinceCursor at tip)
+    const syncTamperInc = await clientMod.syncEventLog(conn, ws, [tamperedA1], syncB1.serverCursor);
+    assert.equal(syncTamperInc.ok, true);
+    assert.equal(syncTamperInc.pushed, 0);
+    assert.deepEqual(syncTamperInc.conflicting, ["dev-a:1"]);
+
+    // 4. CachedRemoteDocStore round-trips bytes across two empty-cache devices via AMED_BLOB_DIR
+    const docBytes = new TextEncoder().encode("RECORD_SIGNED_WAIVER_PDF_BYTES_0123456789");
+    const docBlob = new Blob([docBytes], { type: "application/pdf" });
+    const deviceA = new clientMod.CachedRemoteDocStore(new storeMod.MemoryDocs(), conn, ws);
+    const stored = await deviceA.put(docBlob, "conditional-waiver.pdf");
+    const deviceBLocal = new storeMod.MemoryDocs();
+    assert.equal(await deviceBLocal.get(stored.id), null);
+    const deviceB = new clientMod.CachedRemoteDocStore(deviceBLocal, conn, ws);
+    const fetched = await deviceB.get(stored.id);
+    assert.ok(fetched);
+    assert.deepEqual(new Uint8Array(await fetched.arrayBuffer()), docBytes);
+    // Cached locally on device B after remote read
+    assert.ok(await deviceBLocal.get(stored.id));
+
+    // 5. Signing envelopes remain compatible with Record's createSignRequest / getSignRequest
+    const sha = await clientMod.sha256Hex(docBytes);
+    const sr = await clientMod.createSignRequest(conn, {
+      title: "Pay App #4 Waiver",
+      documentName: "conditional-waiver.pdf",
+      documentSha256: sha,
+      createdBy: "alice@acme.example",
+      signers: [{ name: "Maya", email: "maya@concrete.example" }],
+    });
+    assert.equal(sr.ok, true);
+    assert.ok(sr.envelope?.id);
+    assert.ok(sr.manageKey);
+    const polled = await clientMod.getSignRequest(conn, sr.envelope.id, { manageKey: sr.manageKey });
+    assert.equal(polled.ok, true);
+    assert.equal(polled.nextEligibleSignerIds.length, 1);
+
+    // 6. Deep link /open/resource?kind=record_job
+    const openHtml = await (await fetch(`${httpBase}/open/resource?kind=record_job&id=j-42&label=Job%2042`)).text();
+    assert.match(openHtml, /Amalgative Record/);
+    assert.match(openHtml, /amalgative-record:\/\/open\?/);
+    assert.match(openHtml, /amalgative:\/\/open\?/);
+
+    // 7. CalDAV & CardDAV feeds include synced Record deadlines, escalations, and merged contacts
+    const calXml = await (
+      await fetch(`${httpBase}/caldav/team/`, { method: "REPORT", headers: { authorization: "Bearer rec-admin" } })
+    ).text();
+    assert.ok(calXml.includes("amalgative-rec-deadline-lien_notice-job_j-42@amalgative"));
+    assert.ok(calXml.includes("SUMMARY:[Deadline] OR Right to Lien Notice"));
+    assert.ok(calXml.includes("DTSTART;VALUE=DATE:20270112"));
+    assert.ok(calXml.includes("amalgative-rec-escalation-lien_notice-job_j-42@amalgative"));
+    assert.ok(calXml.includes("SUMMARY:[Chase] OR Right to Lien Notice"));
+    assert.ok(calXml.includes("DTSTART;VALUE=DATE:20270108"));
+
+    const cardXml = await (
+      await fetch(`${httpBase}/carddav/directory/`, { method: "REPORT", headers: { authorization: "Bearer rec-admin" } })
+    ).text();
+    assert.ok(cardXml.includes("amalgative-rec-contact-c1"));
+    assert.ok(cardXml.includes("FN:Maya Concrete"));
+    assert.ok(cardXml.includes("TEL;TYPE=WORK:503-555-0199"));
+    assert.ok(cardXml.includes("ORG:Maya Concrete LLC"));
+    assert.ok(cardXml.includes("NOTE:CCB #123456"));
+    assert.ok(!cardXml.includes("EVIL OVERWRITE"));
+
+    // 8. Admin Record Workspaces API reports accurate counts
+    const adminWs = (await (await fetch(`${httpBase}/admin/record-workspaces`, { headers: adminHdr })).json()) as {
+      workspaces: Array<{ workspace: string; eventCount: number; blobCount: number; blobBytes: number }>;
+    };
+    const hit = adminWs.workspaces.find((w) => w.workspace === ws);
+    assert.ok(hit);
+    assert.equal(hit.eventCount, 3);
+    assert.equal(hit.blobCount, 1);
+    assert.equal(hit.blobBytes, docBytes.byteLength);
+
+    // 8.5 Scoped external portal links (§8.1/§8.2 opaque SHA-256 token, no account required)
+    const portalUnknown = await fetch(`${httpBase}/record/portal/recp_does_not_exist`);
+    assert.equal(portalUnknown.status, 404);
+    assert.equal(((await portalUnknown.json()) as { reason: string }).reason, "unknown");
+
+    const portalCreate = await fetch(`${httpBase}/record/workspaces/${ws}/portal-links`, {
+      method: "POST",
+      headers: { "x-host-code": "rec-host-secret", "content-type": "application/json" },
+      body: JSON.stringify({ job: "j-42", binding: "owner-1", expires: "2099-12-31" }),
+    });
+    assert.equal(portalCreate.status, 201);
+    const createdPortal = (await portalCreate.json()) as { link: { id: string }; token: string; portalUrl: string };
+    assert.ok(createdPortal.token.startsWith("recp_"));
+    assert.ok(createdPortal.portalUrl.endsWith(`/record/portal/${createdPortal.token}`));
+
+    const portalList = (await (
+      await fetch(`${httpBase}/record/workspaces/${ws}/portal-links`, { headers: { "x-host-code": "rec-host-secret" } })
+    ).json()) as { links: Array<Record<string, unknown>> };
+    assert.equal(portalList.links.length, 1);
+    assert.equal(portalList.links[0]!.token, undefined);
+    assert.equal(portalList.links[0]!.tokenHash, undefined);
+
+    const portalOpenJson = await fetch(`${httpBase}/record/portal/${createdPortal.token}`);
+    assert.equal(portalOpenJson.status, 200);
+    const portalBody = (await portalOpenJson.json()) as { ok: boolean; events: Array<{ subject: string }>; link: { openCount: number } };
+    assert.equal(portalBody.ok, true);
+    assert.equal(portalBody.link.openCount, 1);
+    assert.equal(portalBody.events.length, 1);
+    assert.equal(portalBody.events[0]!.subject, "job/j-42");
+
+    const portalWrongScope = await fetch(`${httpBase}/record/portal/${createdPortal.token}?job=j-other`);
+    assert.equal(portalWrongScope.status, 403);
+    assert.equal(((await portalWrongScope.json()) as { reason: string }).reason, "wrong-scope");
+
+    const portalOpenHtml = await fetch(`${httpBase}/record/portal/${createdPortal.token}`, { headers: { accept: "text/html" } });
+    assert.equal(portalOpenHtml.status, 200);
+    assert.match(await portalOpenHtml.text(), /Record Portal — j-42/);
+
+    const expCreate = await fetch(`${httpBase}/record/workspaces/${ws}/portal-links`, {
+      method: "POST",
+      headers: { "x-host-code": "rec-host-secret", "content-type": "application/json" },
+      body: JSON.stringify({ job: "j-42", binding: "sub-old", expires: "2020-01-01" }),
+    });
+    const expPortal = (await expCreate.json()) as { link: { id: string }; token: string };
+    const expRes = await fetch(`${httpBase}/record/portal/${expPortal.token}`);
+    assert.equal(expRes.status, 410);
+    assert.equal(((await expRes.json()) as { reason: string }).reason, "expired");
+
+    // Revoking an already-expired link still reports "revoked" first
+    const revRes = await fetch(`${httpBase}/record/workspaces/${ws}/portal-links/${expPortal.link.id}/revoke`, {
+      method: "POST",
+      headers: { "x-host-code": "rec-host-secret", "content-type": "application/json" },
+    });
+    assert.equal(revRes.status, 200);
+    const revCheck = await fetch(`${httpBase}/record/portal/${expPortal.token}`);
+    assert.equal(revCheck.status, 410);
+    assert.equal(((await revCheck.json()) as { reason: string }).reason, "revoked");
+
+    // 9. Toggling record off returns 503 without restart
+    const offRes = await fetch(`${httpBase}/admin/services`, {
+      method: "PUT",
+      headers: adminHdr,
+      body: JSON.stringify({ service: "record", enabled: false }),
+    });
+    assert.equal(offRes.status, 200);
+    const disabledSync = await fetch(`${httpBase}/record/workspaces/${ws}/events/sync`, {
+      method: "POST",
+      headers: { "x-host-code": "rec-host-secret", "content-type": "application/json" },
+      body: JSON.stringify({ workspace: ws, events: [] }),
+    });
+    assert.equal(disabledSync.status, 503);
+    assert.deepEqual(await disabledSync.json(), { error: "service disabled", service: "record" });
+    const disabledBlob = await fetch(`${httpBase}/record/workspaces/${ws}/blobs/${stored.id}`, {
+      headers: { "x-host-code": "rec-host-secret" },
+    });
+    assert.equal(disabledBlob.status, 503);
+  } finally {
+    await server.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Record blob endpoint returns 302 redirect when backed by presignGet", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "amed-rec-presign-"));
+  const { MemoryBlobStore } = await import("@amalgative/storage");
+  const innerBlobs = new MemoryBlobStore();
+  const memBlobs: import("@amalgative/storage").BlobStore = {
+    put: (k, b, o) => innerBlobs.put(k, b, o),
+    get: (k) => innerBlobs.get(k),
+    head: (k) => innerBlobs.head(k),
+    delete: (k) => innerBlobs.delete(k),
+    presignGet: async (key) => `https://r2.example.invalid/${encodeURIComponent(key)}?sig=ok`,
+  };
+
+  const server = await startSelfHostedServer(
+    loadConfig({
+      AMED_SERVER_HOST: "127.0.0.1",
+      AMED_SERVER_PORT: "0",
+      AMED_DATA_DIR: dir,
+      AMED_ADMIN_TOKEN: "rec-presign-admin",
+      AMED_DEV: "1",
+    }),
+    { recordBlobStore: memBlobs },
+  );
+  const httpBase = server.url.replace(/^ws/, "http");
+  try {
+    const put = await fetch(`${httpBase}/record/workspaces/ws-s3/blobs/blob01`, {
+      method: "PUT",
+      headers: { "content-type": "image/png", "x-record-hint": "site-photo.png" },
+      body: new Uint8Array([137, 80, 78, 71]),
+    });
+    assert.equal(put.status, 201);
+
+    const get = await fetch(`${httpBase}/record/workspaces/ws-s3/blobs/blob01`, { redirect: "manual" });
+    assert.equal(get.status, 302);
+    assert.match(get.headers.get("location") ?? "", /^https:\/\/r2\.example\.invalid\/record%2Fws-s3%2Fblob01\?sig=ok$/);
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

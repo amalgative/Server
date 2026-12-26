@@ -2,6 +2,16 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.19
+
+### Added
+- **First-class Amalgative Record support (Phase B):**
+  - Added live `record` service toggle (`AMED_ENABLE_RECORD`, default `true`) in `/admin`, `GET /info`, and `GET /admin/state` (returns `503 { error: "service disabled", service: "record" }` when disabled).
+  - Added SQLite `record_events` (append-only set-union log, `UNIQUE(workspace, id)`, `INSERT OR IGNORE`, incremental conflict return) and `record_blobs` tables, backing `POST /record/workspaces/:workspace/events/sync`, `PUT`/`GET /record/workspaces/:workspace/blobs/:id` (honors `AMED_BLOB_DIR`, `checkStorageQuota`, and `302` presigned S3/R2 redirects via `recordBlobStore.presignGet`), and `"record.synced"` webhooks.
+  - Added `"record_job"` deep link (`amalgative-record://open`) to `GET /open/resource`, plus Record statutory deadline/escalation VEVENTs (`amalgative-rec-*@amalgative`) in `/caldav/team/` and Record contact vCard 3.0 entries (`amalgative-rec-contact-*`) in `/carddav/directory/`.
+  - Added scoped, expiring, revocable external portal links (`POST`/`GET /record/workspaces/:workspace/portal-links`, `POST .../revoke`, `GET /record/portal/:token`) matching `Amalgative Record/src/portal/link.ts` (opaque SHA-256-hashed tokens, no account required, immediate revocation, distinguishable `unknown`/`revoked`/`wrong-scope`/`expired` refusals, `record.portal.{opened,revoked}` events).
+  - Added **Record Workspaces** card in `/admin` (`GET /admin/record-workspaces`), `storage.record` telemetry, `doctor.mjs` table counts, OpenAPI 3.1 entries, and live cross-suite E2E tests importing Record's actual `server-client.ts` and `docs/store.ts`.
+
 ## 0.2.18
 
 ### Fixed

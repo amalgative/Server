@@ -63,6 +63,7 @@ test("default service toggle states are advertised in /info and /admin/services"
       redline: true,
       draft: true,
       sequence: true,
+      record: true,
       mailDav: true,
       mailShares: true,
       mailAutoReply: true,
@@ -79,9 +80,9 @@ test("default service toggle states are advertised in /info and /admin/services"
 
     const list = await reqJson(`${http}/admin/services`, { token: ADMIN });
     assert.equal(list.status, 200);
-    assert.equal(list.body.enabledCount, 7);
-    assert.equal(list.body.totalCount, 8);
-    assert.equal(list.body.services.length, 8);
+    assert.equal(list.body.enabledCount, 8);
+    assert.equal(list.body.totalCount, 9);
+    assert.equal(list.body.services.length, 9);
     const pki = list.body.services.find((s: { key: string }) => s.key === "pkiRelay");
     assert.equal(pki.enabled, false);
     assert.equal(pki.source, "default");
@@ -164,6 +165,7 @@ test("live toggling gates HTTP routes, uploads, pkiRelay, and persists across re
           redline: false,
           draft: false,
           sequence: false,
+          record: false,
           mailDav: false,
           mailShares: false,
           mailAutoReply: false,
@@ -186,6 +188,8 @@ test("live toggling gates HTTP routes, uploads, pkiRelay, and persists across re
       [`${http}/draft-spaces`, "draft", "POST", {}],
       [`${http}/workspace/sheets`, "sequence", "GET", undefined],
       [`${http}/p/tok`, "sequence", "GET", undefined],
+      [`${http}/record/workspaces/ws-main/events/sync`, "record", "POST", { workspace: "ws-main", events: [] }],
+      [`${http}/record/workspaces/ws-main/blobs/0123456789abcdef`, "record", "GET", undefined],
       [`${http}/me/spaces`, "mailDav", "GET", undefined],
       [`${http}/.well-known/caldav`, "mailDav", "PROPFIND", undefined],
       [`${http}/carddav/directory/`, "mailDav", "GET", undefined],

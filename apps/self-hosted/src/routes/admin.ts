@@ -239,6 +239,13 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     return true;
   }
 
+  if (p === "/admin/record-workspaces" && req.method === "GET") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    const workspaces = ctx.store.listRecordWorkspaces();
+    json(res, 200, { workspaces, totals: ctx.store.recordTotals() });
+    return true;
+  }
+
   if (p === "/admin/sign-requests" && req.method === "GET") {
     if (!requireAdminRead(req, res, ctx)) return true;
     const rows = ctx.store.listSignRequests(200);
@@ -346,6 +353,7 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
         dbBytes,
         blobDirBytes,
         blobStats,
+        record: ctx.store.recordTotals(),
         totalBytes,
         storageWarnMb: warnMb,
         storageWarning,

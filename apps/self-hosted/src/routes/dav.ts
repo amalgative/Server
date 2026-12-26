@@ -111,6 +111,77 @@ function nextIcalDate(dateStr: string): string {
   return `${dt.getUTCFullYear()}${pad(dt.getUTCMonth() + 1)}${pad(dt.getUTCDate())}`;
 }
 
+function recordSlug(s: string): string {
+  return s.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+function parseYmd(val: unknown): string | null {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!m) return null;
+  const mo = Number(m[2]);
+  const dy = Number(m[3]);
+  if (mo < 1 || mo > 12 || dy < 1 || dy > 31) return null;
+  return `${m[1]}${m[2]}${m[3]}`;
+}
+
+function compareRecordEnvelopes(a: Record<string, unknown>, b: Record<string, unknown>): number {
+  const ca = typeof a.clock === "number" ? a.clock : 0;
+  const cb = typeof b.clock === "number" ? b.clock : 0;
+  if (ca !== cb) return ca - cb;
+  const da = typeof a.device === "string" ? a.device : "";
+  const db = typeof b.device === "string" ? b.device : "";
+  return da < db ? -1 : da > db ? 1 : 0;
+}
+
+interface ProjectedRecordContact {
+  id: string;
+  name: string;
+  company: string;
+  trade: string;
+  phone: string;
+  email: string;
+  address: string;
+  ccb: string;
+}
+
+function projectRecordContacts(events: readonly Record<string, unknown>[]): ProjectedRecordContact[] {
+  const map = new Map<string, ProjectedRecordContact>();
+  const ordered = [...events].sort(compareRecordEnvelopes);
+  for (const ev of ordered) {
+    const type = typeof ev.type === "string" ? ev.type : "";
+    if (type !== "contact.added" && type !== "contact.updated") continue;
+    const payload = ev.payload && typeof ev.payload === "object" && !Array.isArray(ev.payload)
+      ? (ev.payload as Record<string, unknown>)
+      : null;
+    if (!payload || typeof payload.contact !== "string" || !payload.contact.trim()) continue;
+    const id = payload.contact;
+    if (type === "contact.added") {
+      if (map.has(id)) continue;
+      map.set(id, {
+        id,
+        name: typeof payload.name === "string" ? payload.name : id,
+        company: typeof payload.company === "string" ? payload.company : "",
+        trade: typeof payload.trade === "string" ? payload.trade : "",
+        phone: typeof payload.phone === "string" ? payload.phone : "",
+        email: typeof payload.email === "string" ? payload.email : "",
+        address: typeof payload.address === "string" ? payload.address : "",
+        ccb: typeof payload.ccb === "string" ? payload.ccb : "",
+      });
+    } else {
+      const existing = map.get(id);
+      if (!existing) continue;
+      for (const k of ["name", "company", "trade", "phone", "email", "address", "ccb"] as const) {
+        if (typeof payload[k] === "string") {
+          existing[k] = payload[k] as string;
+        }
+      }
+    }
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
   const out: DavResource[] = [];
   const huddles = await ctx.store.listHuddles();
@@ -392,6 +463,130 @@ async function buildCalendarResources(ctx: HttpCtx): Promise<DavResource[]> {
       }
     }
   }
+
+  // Export Amalgative Record statutory deadlines & escalations (matching dav-export.ts UID format)
+  if (ctx.services.isEnabled("record")) {
+    const recByUid = new Map<string, DavResource>();
+    const makeAllDayResource = (opts: {
+      uid: string;
+      startDate: string;
+      endDate?: string;
+      summary: string;
+      description: string;
+      categories: string;
+      stampMs: number;
+    }): DavResource => {
+      const eDate = opts.endDate && opts.endDate > opts.startDate ? opts.endDate : nextIcalDate(opts.startDate);
+      const body = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Amalgative LLC//Amalgative Record//EN",
+        "BEGIN:VEVENT",
+        `UID:${opts.uid}`,
+        `DTSTAMP:${formatIcalUtc(opts.stampMs)}`,
+        `DTSTART;VALUE=DATE:${opts.startDate}`,
+        `DTEND;VALUE=DATE:${eDate}`,
+        `SUMMARY:${icalEscape(opts.summary)}`,
+        `DESCRIPTION:${icalEscape(opts.description)}`,
+        `CATEGORIES:${opts.categories}`,
+        "END:VEVENT",
+        "END:VCALENDAR",
+        "",
+      ].join("\r\n");
+      return {
+        href: `/caldav/team/${encodeURIComponent(opts.uid)}.ics`,
+        etag: etagFor(body),
+        contentType: "text/calendar; charset=utf-8",
+        body,
+        displayName: opts.summary,
+      };
+    };
+
+    const recWorkspaces = ctx.store.listRecordWorkspaces().slice(0, 50);
+    for (const ws of recWorkspaces) {
+      const ordered = ctx.store
+        .listRecordEvents(ws.workspace, { limit: 2000 })
+        .map((r) => r.event)
+        .sort(compareRecordEnvelopes);
+      const stampMs = ws.lastSyncedAt ?? Date.now();
+      for (const ev of ordered) {
+        const p = ev.payload && typeof ev.payload === "object" && !Array.isArray(ev.payload)
+          ? (ev.payload as Record<string, unknown>)
+          : null;
+        if (!p) continue;
+        const processName = typeof p.process === "string" && p.process.trim() ? p.process.trim() : (typeof ev.type === "string" ? ev.type : "record");
+        const subj = typeof ev.subject === "string" && ev.subject.trim() ? ev.subject.trim() : ws.workspace;
+        const title = typeof p.title === "string" && p.title.trim() ? p.title.trim() : `${processName} (${subj})`;
+
+        const rawDeadline = p.deadline && typeof p.deadline === "object"
+          ? (p.deadline as Record<string, unknown>).date
+          : p.deadline ?? p.dueDate ?? p.due;
+        const dDate = parseYmd(rawDeadline);
+        if (dDate) {
+          const uid = `amalgative-rec-deadline-${recordSlug(processName)}-${recordSlug(subj)}@amalgative`;
+          const desc = [
+            `Workspace: ${ws.workspace}`,
+            `Process: ${processName}`,
+            typeof p.action === "string" && p.action ? `Action: ${p.action}` : "",
+            typeof p.authority === "string" && p.authority ? `Authority: ${p.authority}` : "",
+          ].filter(Boolean).join("\n");
+          recByUid.set(uid, makeAllDayResource({
+            uid,
+            startDate: dDate,
+            summary: `[Deadline] ${title}`,
+            description: desc,
+            categories: "AMALGATIVE-RECORD,DEADLINE",
+            stampMs,
+          }));
+        }
+
+        const rawEsc = p.escalation && typeof p.escalation === "object"
+          ? (p.escalation as Record<string, unknown>).date
+          : p.escalation;
+        const eDate = parseYmd(rawEsc);
+        if (eDate) {
+          const uid = `amalgative-rec-escalation-${recordSlug(processName)}-${recordSlug(subj)}@amalgative`;
+          const desc = [
+            `Workspace: ${ws.workspace}`,
+            `Process: ${processName}`,
+            typeof p.authority === "string" && p.authority ? `Authority: ${p.authority}` : "",
+          ].filter(Boolean).join("\n");
+          recByUid.set(uid, makeAllDayResource({
+            uid,
+            startDate: eDate,
+            summary: `[Chase] ${title}`,
+            description: desc,
+            categories: "AMALGATIVE-RECORD,ESCALATION",
+            stampMs,
+          }));
+        }
+      }
+    }
+
+    if (ctx.extraCalendarEvents) {
+      try {
+        for (const ev of await ctx.extraCalendarEvents()) {
+          const sDate = parseYmd(ev.date);
+          if (!sDate) continue;
+          const eDate = parseYmd(ev.endDate) ?? undefined;
+          recByUid.set(ev.uid, makeAllDayResource({
+            uid: ev.uid,
+            startDate: sDate,
+            endDate: eDate,
+            summary: ev.summary,
+            description: ev.description ?? "",
+            categories: ev.categories ?? "AMALGATIVE-RECORD",
+            stampMs: Date.now(),
+          }));
+        }
+      } catch {
+        /* keep synced events if extension fails */
+      }
+    }
+
+    out.push(...recByUid.values());
+  }
+
   return out;
 }
 
@@ -410,7 +605,7 @@ async function buildDirectoryResources(ctx: HttpCtx): Promise<DavResource[]> {
       /* keep local directory if extension fails */
     }
   }
-  return [...byEmail.values()].map((m) => {
+  const resources: DavResource[] = [...byEmail.values()].map((m) => {
     const uid = `amalgative-member-${createHash("sha256").update(m.id.toLowerCase()).digest("hex").slice(0, 16)}`;
     const fn = m.handle && m.handle.trim() ? m.handle.trim() : m.id;
     const isEmail = m.id.includes("@");
@@ -432,6 +627,42 @@ async function buildDirectoryResources(ctx: HttpCtx): Promise<DavResource[]> {
       displayName: fn,
     };
   });
+
+  // Export Amalgative Record contacts as vCard 3.0 entries (matching dav-export.ts UID format)
+  if (ctx.services.isEnabled("record")) {
+    const recByUid = new Map<string, DavResource>();
+    const recWorkspaces = ctx.store.listRecordWorkspaces().slice(0, 50);
+    for (const ws of recWorkspaces) {
+      const evs = ctx.store.listRecordEvents(ws.workspace, { limit: 5000 }).map((r) => r.event);
+      for (const c of projectRecordContacts(evs)) {
+        const uid = `amalgative-rec-contact-${recordSlug(c.id)}`;
+        const lines = [
+          "BEGIN:VCARD",
+          "VERSION:3.0",
+          `UID:${uid}`,
+          `FN:${vcardEscape(c.name)}`,
+        ];
+        if (c.company) lines.push(`ORG:${vcardEscape(c.company)}`);
+        if (c.trade) lines.push(`TITLE:${vcardEscape(c.trade)}`);
+        if (c.email) lines.push(`EMAIL;TYPE=INTERNET:${vcardEscape(c.email)}`);
+        if (c.phone) lines.push(`TEL;TYPE=WORK:${vcardEscape(c.phone)}`);
+        if (c.address) lines.push(`ADR;TYPE=WORK:;;${vcardEscape(c.address)};;;;`);
+        if (c.ccb) lines.push(`NOTE:${vcardEscape(`CCB #${c.ccb}`)}`);
+        lines.push("END:VCARD", "");
+        const body = lines.join("\r\n");
+        recByUid.set(uid, {
+          href: `/carddav/directory/${encodeURIComponent(uid)}.vcf`,
+          etag: etagFor(body),
+          contentType: "text/vcard; charset=utf-8",
+          body,
+          displayName: c.name,
+        });
+      }
+    }
+    resources.push(...recByUid.values());
+  }
+
+  return resources;
 }
 
 function sendMultiStatus(res: ServerResponse, xml: string): void {

@@ -104,7 +104,7 @@ export interface SelfHostedConfig {
   autoReplyPollSeconds?: number;
   /** Optional explicit env overrides for per-service toggles (`AMED_ENABLE_*`, `AMED_PKI_RELAY`). */
   serviceEnvOverrides?: Partial<
-    Record<"redline" | "draft" | "sequence" | "mailDav" | "mailShares" | "mailAutoReply" | "mcp" | "pkiRelay", boolean>
+    Record<"redline" | "draft" | "sequence" | "record" | "mailDav" | "mailShares" | "mailAutoReply" | "mcp" | "pkiRelay", boolean>
   >;
   /** Writable `server.env` path when running packaged or with `AMED_ENV_FILE`. */
   settingsFile?: string;
@@ -143,6 +143,7 @@ function parseServiceEnvOverrides(env: NodeJS.ProcessEnv): NonNullable<SelfHoste
     ["redline", "AMED_ENABLE_REDLINE"],
     ["draft", "AMED_ENABLE_DRAFT"],
     ["sequence", "AMED_ENABLE_SEQUENCE"],
+    ["record", "AMED_ENABLE_RECORD"],
     ["mailDav", "AMED_ENABLE_MAIL_DAV"],
     ["mailShares", "AMED_ENABLE_MAIL_SHARES"],
     ["mailAutoReply", "AMED_ENABLE_MAIL_AUTO_REPLY"],

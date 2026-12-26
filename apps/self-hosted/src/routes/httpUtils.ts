@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { Entitlement } from "@amalgative/licensing";
 import { hashSecret, type ChatMessage, type Grant } from "@amalgative/protocol";
-import type { LinkRateLimiter, SqliteStore } from "@amalgative/storage";
+import type { BlobStore, LinkRateLimiter, SqliteStore } from "@amalgative/storage";
 import type { RoomManager } from "@amalgative/sync-core";
 import type { AuthService } from "../auth.ts";
 import { SERVER_VERSION } from "../build.ts";
@@ -59,6 +59,9 @@ export interface HttpCtx {
   extraCapabilities?: Record<string, unknown>;
   handleExtraHttp?: ((req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> | boolean) | null;
   extraDirectoryMembers?: () => Promise<Array<{ id: string; role: string; handle?: string | null }>>;
+  extraCalendarEvents?: () => Promise<Array<{ uid: string; summary: string; description?: string; date: string; endDate?: string; categories?: string }>>;
+  recordBlobStore?: BlobStore;
+  checkStorageQuota?: (incomingBytes: number) => Promise<string | null> | string | null;
   logBuffer?: LogBuffer;
   adminEvents?: AdminEventBus;
   uploads?: UploadService;
@@ -518,7 +521,8 @@ export async function buildDiagnosticsBundle(ctx: HttpCtx): Promise<Record<strin
   const backups = backupStats(ctx.config.dataDir);
   const integrity = ctx.store.quickIntegrityCheck();
   const readiness = buildReadinessChecks(ctx, totalBytes);
-  const blobStats = ctx.store.blobStats();
+  const bs = ctx.store.blobStats();
+  const recTotals = ctx.store.recordTotals();
   const huddlesRes = await ctx.huddles.adminList();
   const planroomsRes = await ctx.planrooms.adminList();
   const draftSpacesRes = await ctx.draftSpaces.adminList();
@@ -536,7 +540,8 @@ export async function buildDiagnosticsBundle(ctx: HttpCtx): Promise<Record<strin
       dbBytes,
       blobDir: ctx.config.blobDir ?? null,
       blobDirBytes,
-      blobStats,
+      blobStats: bs,
+      record: recTotals,
       totalBytes,
       backupCount: backups.backupCount,
       latestBackupAt: backups.latestBackupAt ? new Date(backups.latestBackupAt).toISOString() : null,
