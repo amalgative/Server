@@ -1156,11 +1156,27 @@
           </div>
           <p class="lede muted">Synced Amalgative Record workspaces (<code>/record/workspaces/:ws/*</code> append-only event logs &amp; document/photo blobs).</p>
           <div class="tablewrap"><table>
-            <thead><tr><th>Workspace</th><th>Events</th><th>Blobs</th><th>Blob Size</th><th>Last Sync</th></tr></thead>
+            <thead><tr><th>Workspace</th><th>Events</th><th>Blobs</th><th>Size</th><th>Last Sync</th><th></th></tr></thead>
             <tbody id="recordWorkspacesBody"></tbody>
           </table></div>
           <p class="muted" id="recordWorkspacesEmpty"></p>
           <p class="msg" id="recordWorkspacesMsg" role="status"></p>
+        </div>
+
+        <div class="card" id="recordPortalLinksCard">
+          <div class="card-head">
+            <h2>Record Portal Links <span class="count" id="recordPortalLinksCount"></span></h2>
+            <div class="row">
+              <button class="sm ghost" data-act="refresh-record-workspaces">Refresh</button>
+            </div>
+          </div>
+          <p class="lede muted">Scoped, expiring external portal links (<code>/record/portal/:token</code>). Secret tokens are shown once at creation and never stored.</p>
+          <div class="tablewrap"><table>
+            <thead><tr><th>Workspace</th><th>Job / Binding</th><th>Status</th><th>Expires</th><th>Opens</th><th></th></tr></thead>
+            <tbody id="recordPortalLinksBody"></tbody>
+          </table></div>
+          <p class="muted" id="recordPortalLinksEmpty"></p>
+          <p class="msg" id="recordPortalLinksMsg" role="status"></p>
         </div>
       </section>
 
@@ -1626,6 +1642,7 @@
     uploads: [],
     mailShares: [],
     recordWorkspaces: [],
+    recordPortalLinks: [],
     hosts: [],
     links: [],
     ownerTokens: [],
@@ -2689,10 +2706,22 @@
   }
 
   async function loadRecordWorkspaces() {
-    const r = await call("/admin/record-workspaces");
-    if (!r.ok) return say("recordWorkspacesMsg", refusal(r, "loading Record workspaces"), "err");
-    lists.recordWorkspaces = Array.isArray(r.body && r.body.workspaces) ? r.body.workspaces : [];
-    renderRecordWorkspaces();
+    const [wsRes, plRes] = await Promise.all([
+      call("/admin/record-workspaces"),
+      call("/admin/record-portal-links"),
+    ]);
+    if (!wsRes.ok) {
+      say("recordWorkspacesMsg", refusal(wsRes, "loading Record workspaces"), "err");
+    } else {
+      lists.recordWorkspaces = Array.isArray(wsRes.body && wsRes.body.workspaces) ? wsRes.body.workspaces : [];
+      renderRecordWorkspaces();
+    }
+    if (!plRes.ok) {
+      say("recordPortalLinksMsg", refusal(plRes, "loading Record portal links"), "err");
+    } else {
+      lists.recordPortalLinks = Array.isArray(plRes.body && plRes.body.links) ? plRes.body.links : [];
+      renderRecordPortalLinks();
+    }
   }
 
   function renderRecordWorkspaces() {
@@ -2706,8 +2735,69 @@
         <td>${esc(String(w.blobCount || 0))}</td>
         <td>${fmtBytes(w.blobBytes || 0)}</td>
         <td class="muted">${w.lastSyncedAt ? when(w.lastSyncedAt) : "—"}</td>
+        <td class="actions">${w.eventCount > 0 ? `<button class="sm ghost" data-act="export-record-workspace" data-id="${esc(w.workspace)}">Export JSONL</button>` : ""}</td>
       </tr>`).join("");
     });
+  }
+
+  function renderRecordPortalLinks() {
+    const all = lists.recordPortalLinks;
+    renderIf("recordPortalLinks", [all], () => {
+      $("recordPortalLinksCount").textContent = `(${all.length})`;
+      $("recordPortalLinksEmpty").textContent = all.length ? "" : "No Record portal links created yet.";
+      $("recordPortalLinksBody").innerHTML = all.map((l) => {
+        const st = l.status === "revoked" ? "revoked" : l.status === "expired" ? "expired" : "active";
+        const cls = st === "active" ? "open" : "gone";
+        const label = st === "active" ? "Active" : st === "expired" ? "Expired" : "Revoked";
+        return `<tr class="${st === "active" ? "" : "gone"}">
+          <td><b>${esc(l.workspace)}</b><span class="sub"><code>${esc(l.id)}</code></span></td>
+          <td><code>${esc(l.job)}</code><span class="sub">${esc(l.binding)}</span></td>
+          <td><span class="state ${cls}">${label}</span></td>
+          <td class="muted">${esc(l.expires)}</td>
+          <td>${esc(String(l.openCount || 0))}</td>
+          <td class="actions">${st !== "revoked" ? `<button class="danger" data-act="revoke-record-portal-link" data-id="${esc(l.id)}" data-workspace="${esc(l.workspace)}">Revoke</button>` : ""}</td>
+        </tr>`;
+      }).join("");
+    });
+  }
+
+  async function exportRecordWorkspace(btn, workspace) {
+    btn.disabled = true;
+    try {
+      const res = await api(`/admin/record-workspaces/${encodeURIComponent(workspace)}/export`);
+      if (!res.ok) {
+        let body = null;
+        try { body = await res.json(); } catch { /* ignore */ }
+        return say("recordWorkspacesMsg", refusal({ status: res.status, body }, "exporting Record workspace"), "err");
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get("content-disposition") || "";
+      const m = /filename="([^"]+)"/.exec(disp);
+      triggerDownload(blob, m ? m[1] : `record-${workspace}.jsonl`, "application/x-ndjson");
+      say("recordWorkspacesMsg", `Exported ${workspace} (${fmtBytes(blob.size)}).`, "ok");
+    } catch {
+      say("recordWorkspacesMsg", refusal({ status: 0, body: null }, "exporting Record workspace"), "err");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function revokeRecordPortalLink(btn, id) {
+    const workspace = btn.dataset.workspace || "";
+    if (!workspace) return;
+    const yes = await confirmStep({
+      title: "Revoke Record portal link?",
+      body: `<p>Immediately turn off portal link <code>${esc(id)}</code> in workspace <code>${esc(workspace)}</code>. Visitors will see a revoked message (HTTP 410).</p>`,
+      ok: "Revoke link",
+      danger: true,
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const r = await call(`/admin/record-portal-links/${encodeURIComponent(workspace)}/${encodeURIComponent(id)}/revoke`, { method: "POST" });
+    btn.disabled = false;
+    if (!r.ok) return say("recordPortalLinksMsg", refusal(r, "revoking Record portal link"), "err");
+    say("recordPortalLinksMsg", `Revoked portal link ${id}.`, "ok");
+    loadRecordWorkspaces();
   }
 
   async function loadOwnerTokens() {
@@ -3925,6 +4015,8 @@
         case "refresh-mail-shares": return void loadMailShares();
         case "revoke-mail-share": return void revokeMailShare(btn, id);
         case "refresh-record-workspaces": return void loadRecordWorkspaces();
+        case "export-record-workspace": return void exportRecordWorkspace(btn, id);
+        case "revoke-record-portal-link": return void revokeRecordPortalLink(btn, id);
         case "issue-owner-token": return void issueOwnerToken(btn);
         case "revoke-owner-token": return void revokeOwnerToken(btn, id);
         case "issue-admin-token": return void issueAdminToken(btn);

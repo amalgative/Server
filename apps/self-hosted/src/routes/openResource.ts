@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HTML_SECURITY_HEADERS, type HttpCtx } from "./httpUtils.ts";
 
-export type OpenResourceKind = "planroom" | "huddle" | "draft_space" | "sequence_room" | "sign_request" | "mail_thread" | "record_job";
+export type OpenResourceKind = "planroom" | "huddle" | "draft_space" | "sequence_room" | "sign_request" | "mail_thread" | "record_job" | "record_workspace";
 
 const KIND_META: Record<OpenResourceKind, { app: string; scheme: string; label: string }> = {
   planroom: { app: "Amalgative Redline", scheme: "amalgative-redline://open", label: "Plan Room" },
@@ -19,6 +19,7 @@ const KIND_META: Record<OpenResourceKind, { app: string; scheme: string; label: 
   sign_request: { app: "Amalgative Redline", scheme: "amalgative-redline://sign", label: "Signing Request" },
   mail_thread: { app: "Amalgative Mail", scheme: "amalgative-mail://open", label: "Email Thread" },
   record_job: { app: "Amalgative Record", scheme: "amalgative-record://open", label: "Record Job" },
+  record_workspace: { app: "Amalgative Record", scheme: "amalgative-record://open", label: "Record Workspace" },
 };
 
 function escHtml(s: string): string {
@@ -62,7 +63,7 @@ export function handleOpenResource(req: IncomingMessage, res: ServerResponse, ur
 
   if (!(rawKind in KIND_META) || !id) {
     res.writeHead(400, HTML_SECURITY_HEADERS);
-    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Invalid resource link</title></head><body style="background:#0f1013;color:#e6e8ec;font-family:sans-serif;padding:32px"><h1>Invalid deep link</h1><p>Required query parameters: <code>kind</code> (planroom, huddle, draft_space, sequence_room, sign_request, mail_thread, or record_job) and <code>id</code>.</p></body></html>`);
+    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Invalid resource link</title></head><body style="background:#0f1013;color:#e6e8ec;font-family:sans-serif;padding:32px"><h1>Invalid deep link</h1><p>Required query parameters: <code>kind</code> (planroom, huddle, draft_space, sequence_room, sign_request, mail_thread, record_job, or record_workspace) and <code>id</code>.</p></body></html>`);
     return true;
   }
 

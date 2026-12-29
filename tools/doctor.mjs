@@ -22,6 +22,7 @@ const TABLE_LIST = [
   "draft_spaces",
   "record_events",
   "record_blobs",
+  "record_portal_links",
   "blobs",
   "blob_external",
   "auth_sessions",
@@ -95,6 +96,43 @@ export function runDoctor({ dataDir, env = process.env } = {}) {
         ok: intOk,
         detail: `${dbPath} (${bytes} B) PRAGMA integrity_check=${verdict}`,
       });
+
+      if (existingTables.has("record_portal_links") || existingTables.has("record_blobs")) {
+        const today = new Date().toISOString().slice(0, 10);
+        let activeLinks = 0;
+        let expiredLinks = 0;
+        let revokedLinks = 0;
+        if (existingTables.has("record_portal_links")) {
+          const linkRows = db.prepare("SELECT expires, revoked FROM record_portal_links").all();
+          for (const row of linkRows) {
+            if (row.revoked !== null && row.revoked !== undefined) revokedLinks++;
+            else if (String(row.expires) < today) expiredLinks++;
+            else activeLinks++;
+          }
+        }
+        let missingBlobs = 0;
+        let checkedBlobs = 0;
+        if (existingTables.has("record_blobs")) {
+          const blobRows = db.prepare("SELECT blob_key FROM record_blobs").all();
+          checkedBlobs = blobRows.length;
+          const hasInline = existingTables.has("blobs");
+          const hasExternal = existingTables.has("blob_external");
+          const checkInline = hasInline ? db.prepare("SELECT 1 FROM blobs WHERE key = ?") : null;
+          const checkExternal = hasExternal ? db.prepare("SELECT 1 FROM blob_external WHERE key = ?") : null;
+          for (const row of blobRows) {
+            const key = String(row.blob_key);
+            const found = (checkInline && checkInline.get(key)) || (checkExternal && checkExternal.get(key));
+            if (!found) missingBlobs++;
+          }
+        }
+        const recordOk = missingBlobs === 0;
+        if (!recordOk) ok = false;
+        checks.push({
+          name: "record",
+          ok: recordOk,
+          detail: `portal_links active=${activeLinks} expired=${expiredLinks} revoked=${revokedLinks}; record_blobs checked=${checkedBlobs} missing=${missingBlobs}`,
+        });
+      }
     } catch (e) {
       ok = false;
       checks.push({ name: "sqlite", ok: false, detail: e instanceof Error ? e.message : String(e) });

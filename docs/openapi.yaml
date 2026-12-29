@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Amalgative Server Self-Hosted API
-  version: "0.2.19"
+  version: "0.2.20"
   description: >
     Self-hosted Apache-2.0 HTTP & WebSocket API backing Amalgative Redline,
     Amalgative Draft, and Amalgative Sequence. WebSocket connections upgrade on
@@ -787,6 +787,42 @@ paths:
           description: Record workspace summaries and aggregate totals
         "401":
           description: Unauthorized
+  /admin/record-workspaces/{workspace}/export:
+    get:
+      summary: Export a synced Amalgative Record workspace event log as NDJSON (JSONL)
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: application/x-ndjson event log attachment
+        "400":
+          description: Invalid workspace id
+        "401":
+          description: Unauthorized
+        "404":
+          description: Workspace not found or empty
+  /admin/record-portal-links:
+    get:
+      summary: List all Amalgative Record portal links across workspaces with computed status
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Portal link list (omits token and tokenHash)
+        "401":
+          description: Unauthorized
+  /admin/record-portal-links/{workspace}/{id}/revoke:
+    post:
+      summary: Immediately revoke a Record portal link from the admin console
+      security:
+        - AdminBearer: []
+      responses:
+        "200":
+          description: Link revoked
+        "401":
+          description: Unauthorized
+        "404":
+          description: Link not found
   /record/workspaces/{workspace}/portal-links:
     post:
       summary: Create a scoped, expiring, opaque external portal link for one job and role binding (token shown once)

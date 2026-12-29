@@ -656,7 +656,8 @@ test("real Redline signRequestsClient, Redline resumableUpload, and Draft upload
 test("real Amalgative Record server-client interoperates live against Amalgative Server", async (t) => {
   const recordClientPath = siblingPath("amalgative_record/src/ipc/server-client.ts");
   const recordStorePath = siblingPath("amalgative_record/src/docs/store.ts");
-  for (const p of [recordClientPath, recordStorePath]) {
+  const recordSnapshotPath = siblingPath("amalgative_record/src/log/snapshot.ts");
+  for (const p of [recordClientPath, recordStorePath, recordSnapshotPath]) {
     if (!existsSync(p)) {
       t.skip(`sibling repo missing: ${p}`);
       return;
@@ -706,11 +707,32 @@ test("real Amalgative Record server-client interoperates live against Amalgative
       opts?: { manageKey?: string },
     ) => Promise<{ ok: boolean; envelope: { id: string; status: string } | null; nextEligibleSignerIds: string[] }>;
     sha256Hex: (bytes: Uint8Array) => Promise<string>;
+    createPortalLink: (
+      conn: { baseUrl: string; token?: string; hostCode?: string },
+      workspace: string,
+      input: { job: string; binding: string; expires: string },
+    ) => Promise<{ ok: boolean; link: { id: string; workspace: string; job: string; binding: string; expires: string; revoked: string | null; openCount: number } | null; token: string | null; portalUrl: string | null; error: string | null }>;
+    listPortalLinks: (
+      conn: { baseUrl: string; token?: string; hostCode?: string },
+      workspace: string,
+    ) => Promise<{ ok: boolean; links: Array<Record<string, unknown>>; error: string | null }>;
+    revokePortalLink: (
+      conn: { baseUrl: string; token?: string; hostCode?: string },
+      workspace: string,
+      id: string,
+    ) => Promise<{ ok: boolean; id: string | null; revoked: string | null; error: string | null }>;
+    parseInboundDeepLink: (search: string) => { kind: "record_job"; id: string; label?: string } | null;
+    davFeedUrls: (baseUrl: string) => { caldavUrl: string; carddavUrl: string };
   }>(recordClientPath, tmpDir, "recordServerClient.mjs");
 
   const storeMod = await bundleSiblingModule<{
     MemoryDocs: new () => { put(blob: Blob, hint?: string): Promise<{ id: string; type: string; size: number }>; get(id: string): Promise<Blob | null>; list(): Promise<unknown[]> };
   }>(recordStorePath, tmpDir, "recordDocStore.mjs");
+
+  const snapshotMod = await bundleSiblingModule<{
+    buildLogCheckpoint: (events: unknown[]) => { format: string; version: number; eventCount: number; lastEventId: string | null; frontier: Record<string, number>; digest: string };
+    verifyLogCheckpoint: (events: unknown[], cp: unknown) => { ok: boolean; reason: string | null; matchedCount: number; tailEvents: unknown[]; unseenCount: number };
+  }>(recordSnapshotPath, tmpDir, "recordSnapshot.mjs");
 
   const server = await startSelfHostedServer(
     loadConfig({
@@ -864,15 +886,26 @@ test("real Amalgative Record server-client interoperates live against Amalgative
     assert.equal(polled.ok, true);
     assert.equal(polled.nextEligibleSignerIds.length, 1);
 
-    // 6. Deep link /open/resource?kind=record_job
+    // 6. Deep links /open/resource?kind=record_job & record_workspace + Record helpers
     const openHtml = await (await fetch(`${httpBase}/open/resource?kind=record_job&id=j-42&label=Job%2042`)).text();
     assert.match(openHtml, /Amalgative Record/);
     assert.match(openHtml, /amalgative-record:\/\/open\?/);
     assert.match(openHtml, /amalgative:\/\/open\?/);
 
+    const openWsHtml = await (await fetch(`${httpBase}/open/resource?kind=record_workspace&id=${ws}`)).text();
+    assert.match(openWsHtml, /Record Workspace/);
+    assert.match(openWsHtml, /amalgative-record:\/\/open\?/);
+
+    const parsedDl = clientMod.parseInboundDeepLink("?kind=record_job&id=j-42&label=Job%2042&server=https://evil.example");
+    assert.deepEqual(parsedDl, { kind: "record_job", id: "j-42", label: "Job 42" });
+
+    const feeds = clientMod.davFeedUrls(httpBase);
+    assert.equal(feeds.caldavUrl, `${httpBase}/caldav/team/`);
+    assert.equal(feeds.carddavUrl, `${httpBase}/carddav/directory/`);
+
     // 7. CalDAV & CardDAV feeds include synced Record deadlines, escalations, and merged contacts
     const calXml = await (
-      await fetch(`${httpBase}/caldav/team/`, { method: "REPORT", headers: { authorization: "Bearer rec-admin" } })
+      await fetch(feeds.caldavUrl, { method: "REPORT", headers: { authorization: "Bearer rec-admin" } })
     ).text();
     assert.ok(calXml.includes("amalgative-rec-deadline-lien_notice-job_j-42@amalgative"));
     assert.ok(calXml.includes("SUMMARY:[Deadline] OR Right to Lien Notice"));
@@ -882,7 +915,7 @@ test("real Amalgative Record server-client interoperates live against Amalgative
     assert.ok(calXml.includes("DTSTART;VALUE=DATE:20270108"));
 
     const cardXml = await (
-      await fetch(`${httpBase}/carddav/directory/`, { method: "REPORT", headers: { authorization: "Bearer rec-admin" } })
+      await fetch(feeds.carddavUrl, { method: "REPORT", headers: { authorization: "Bearer rec-admin" } })
     ).text();
     assert.ok(cardXml.includes("amalgative-rec-contact-c1"));
     assert.ok(cardXml.includes("FN:Maya Concrete"));
@@ -891,7 +924,7 @@ test("real Amalgative Record server-client interoperates live against Amalgative
     assert.ok(cardXml.includes("NOTE:CCB #123456"));
     assert.ok(!cardXml.includes("EVIL OVERWRITE"));
 
-    // 8. Admin Record Workspaces API reports accurate counts
+    // 8. Admin Record Workspaces API & JSONL export verified via Record's real log checkpoint
     const adminWs = (await (await fetch(`${httpBase}/admin/record-workspaces`, { headers: adminHdr })).json()) as {
       workspaces: Array<{ workspace: string; eventCount: number; blobCount: number; blobBytes: number }>;
     };
@@ -901,24 +934,34 @@ test("real Amalgative Record server-client interoperates live against Amalgative
     assert.equal(hit.blobCount, 1);
     assert.equal(hit.blobBytes, docBytes.byteLength);
 
-    // 8.5 Scoped external portal links (§8.1/§8.2 opaque SHA-256 token, no account required)
+    const exportRes = await fetch(`${httpBase}/admin/record-workspaces/${ws}/export`, { headers: adminHdr });
+    assert.equal(exportRes.status, 200);
+    assert.match(exportRes.headers.get("content-type") ?? "", /application\/x-ndjson/);
+    const exportedLines = (await exportRes.text()).trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(exportedLines.length, 3);
+    const cp = snapshotMod.buildLogCheckpoint(exportedLines);
+    const verified = snapshotMod.verifyLogCheckpoint(exportedLines, cp);
+    assert.equal(verified.ok, true, verified.reason ?? "");
+    assert.equal(verified.matchedCount, 3);
+    assert.equal(verified.tailEvents.length, 0);
+
+    // 8.5 Scoped external portal links via Record's real client functions (§8.1/§8.2)
     const portalUnknown = await fetch(`${httpBase}/record/portal/recp_does_not_exist`);
     assert.equal(portalUnknown.status, 404);
     assert.equal(((await portalUnknown.json()) as { reason: string }).reason, "unknown");
 
-    const portalCreate = await fetch(`${httpBase}/record/workspaces/${ws}/portal-links`, {
-      method: "POST",
-      headers: { "x-host-code": "rec-host-secret", "content-type": "application/json" },
-      body: JSON.stringify({ job: "j-42", binding: "owner-1", expires: "2099-12-31" }),
+    const createdPortal = await clientMod.createPortalLink(conn, ws, {
+      job: "j-42",
+      binding: "owner-1",
+      expires: "2099-12-31",
     });
-    assert.equal(portalCreate.status, 201);
-    const createdPortal = (await portalCreate.json()) as { link: { id: string }; token: string; portalUrl: string };
-    assert.ok(createdPortal.token.startsWith("recp_"));
-    assert.ok(createdPortal.portalUrl.endsWith(`/record/portal/${createdPortal.token}`));
+    assert.equal(createdPortal.ok, true, createdPortal.error ?? "");
+    assert.ok(createdPortal.token?.startsWith("recp_"));
+    assert.ok(createdPortal.portalUrl?.endsWith(`/record/portal/${createdPortal.token}`));
+    assert.ok(createdPortal.link?.id);
 
-    const portalList = (await (
-      await fetch(`${httpBase}/record/workspaces/${ws}/portal-links`, { headers: { "x-host-code": "rec-host-secret" } })
-    ).json()) as { links: Array<Record<string, unknown>> };
+    const portalList = await clientMod.listPortalLinks(conn, ws);
+    assert.equal(portalList.ok, true, portalList.error ?? "");
     assert.equal(portalList.links.length, 1);
     assert.equal(portalList.links[0]!.token, undefined);
     assert.equal(portalList.links[0]!.tokenHash, undefined);
@@ -939,25 +982,43 @@ test("real Amalgative Record server-client interoperates live against Amalgative
     assert.equal(portalOpenHtml.status, 200);
     assert.match(await portalOpenHtml.text(), /Record Portal — j-42/);
 
-    const expCreate = await fetch(`${httpBase}/record/workspaces/${ws}/portal-links`, {
-      method: "POST",
-      headers: { "x-host-code": "rec-host-secret", "content-type": "application/json" },
-      body: JSON.stringify({ job: "j-42", binding: "sub-old", expires: "2020-01-01" }),
+    const expPortal = await clientMod.createPortalLink(conn, ws, {
+      job: "j-42",
+      binding: "sub-old",
+      expires: "2020-01-01",
     });
-    const expPortal = (await expCreate.json()) as { link: { id: string }; token: string };
+    assert.equal(expPortal.ok, true, expPortal.error ?? "");
+    assert.ok(expPortal.link?.id && expPortal.token);
     const expRes = await fetch(`${httpBase}/record/portal/${expPortal.token}`);
     assert.equal(expRes.status, 410);
     assert.equal(((await expRes.json()) as { reason: string }).reason, "expired");
 
-    // Revoking an already-expired link still reports "revoked" first
-    const revRes = await fetch(`${httpBase}/record/workspaces/${ws}/portal-links/${expPortal.link.id}/revoke`, {
-      method: "POST",
-      headers: { "x-host-code": "rec-host-secret", "content-type": "application/json" },
-    });
-    assert.equal(revRes.status, 200);
+    // Revoking an already-expired link via Record client still reports "revoked" first
+    const revRes = await clientMod.revokePortalLink(conn, ws, expPortal.link.id);
+    assert.equal(revRes.ok, true, revRes.error ?? "");
     const revCheck = await fetch(`${httpBase}/record/portal/${expPortal.token}`);
     assert.equal(revCheck.status, 410);
     assert.equal(((await revCheck.json()) as { reason: string }).reason, "revoked");
+
+    // 8.6 Admin portal links list & one-click revoke
+    const adminPlRes = await fetch(`${httpBase}/admin/record-portal-links`, { headers: adminHdr });
+    assert.equal(adminPlRes.status, 200);
+    const adminPl = (await adminPlRes.json()) as {
+      links: Array<{ id: string; workspace: string; status: string; tokenHash?: unknown }>;
+    };
+    assert.equal(adminPl.links.length, 2);
+    assert.equal(adminPl.links.find((l) => l.id === createdPortal.link!.id)?.status, "active");
+    assert.equal(adminPl.links.find((l) => l.id === expPortal.link!.id)?.status, "revoked");
+    assert.equal(adminPl.links[0]!.tokenHash, undefined);
+
+    const adminRevRes = await fetch(
+      `${httpBase}/admin/record-portal-links/${ws}/${createdPortal.link.id}/revoke`,
+      { method: "POST", headers: adminHdr },
+    );
+    assert.equal(adminRevRes.status, 200);
+    const afterAdminRev = await fetch(`${httpBase}/record/portal/${createdPortal.token}`);
+    assert.equal(afterAdminRev.status, 410);
+    assert.equal(((await afterAdminRev.json()) as { reason: string }).reason, "revoked");
 
     // 9. Toggling record off returns 503 without restart
     const offRes = await fetch(`${httpBase}/admin/services`, {

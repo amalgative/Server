@@ -2,6 +2,19 @@
 
 All notable changes to **Amalgative Server** are documented in this file.
 
+## 0.2.20
+
+### Added
+- **Record admin operations, JSONL export & diagnostics:**
+  - Added `GET /admin/record-portal-links`, `POST /admin/record-portal-links/:workspace/:id/revoke`, and `GET /admin/record-workspaces/:workspace/export` (NDJSON / JSONL event-log backup download), documented in `docs/openapi.yaml`.
+  - Added **Export JSONL** action to **Record Workspaces** and a **Record Portal Links** card with status pills and one-click **Revoke** in `/admin`.
+  - Added `"record_workspace"` deep-link kind (`amalgative-record://open`) to `GET /open/resource`.
+  - Added `record_portal_links` table count and a `record` diagnostic check in `tools/doctor.mjs` (active/expired/revoked portal link counts and missing `record_blobs` detection across inline `blobs` and `blob_external`).
+  - Allowed `SqliteStore.listRecordPortalLinks(workspace?)` to query all workspaces and added `listRecordBlobMeta(workspace?)`.
+- **Cross-suite drift guards & live E2E coverage:**
+  - Added coupling **(17)** (Amalgative Record client, event envelope, and portal link contract) and **(18)** (Amalgative Mail 24/7 auto-reply routes and DTO fields) to `packages/protocol/test/vendorDrift.test.ts`, and updated the coupling workflow.
+  - Extended `apps/self-hosted/test/crossSuite.e2e.test.ts` to exercise Record's real `createPortalLink`, `listPortalLinks`, `revokePortalLink`, `parseInboundDeepLink`, `davFeedUrls`, `buildLogCheckpoint`, and `verifyLogCheckpoint` against the live server and admin endpoints.
+
 ## 0.2.19
 
 ### Added

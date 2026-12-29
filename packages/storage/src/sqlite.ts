@@ -3196,6 +3196,32 @@ export class SqliteStore
     };
   }
 
+  listRecordBlobMeta(workspace?: string): RecordBlobMeta[] {
+    const sql = workspace !== undefined
+      ? "SELECT workspace, id, blob_key, content_type, hint, size_bytes, sha256, created_at FROM record_blobs WHERE workspace = ? ORDER BY created_at DESC, id DESC"
+      : "SELECT workspace, id, blob_key, content_type, hint, size_bytes, sha256, created_at FROM record_blobs ORDER BY created_at DESC, id DESC";
+    const rows = (workspace !== undefined ? this.db.prepare(sql).all(workspace) : this.db.prepare(sql).all()) as {
+      workspace: string;
+      id: string;
+      blob_key: string;
+      content_type: string;
+      hint: string;
+      size_bytes: number;
+      sha256: string;
+      created_at: number;
+    }[];
+    return rows.map((r) => ({
+      workspace: r.workspace,
+      id: r.id,
+      blobKey: r.blob_key,
+      contentType: r.content_type,
+      hint: r.hint,
+      sizeBytes: Number(r.size_bytes),
+      sha256: r.sha256,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
   upsertRecordBlobMeta(meta: RecordBlobMeta): boolean {
     const info = this.db
       .prepare(
@@ -3260,13 +3286,13 @@ export class SqliteStore
     };
   }
 
-  listRecordPortalLinks(workspace: string): RecordPortalLinkRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT id, workspace, job, binding, token_hash, expires, revoked, created, open_count, last_opened_at
-         FROM record_portal_links WHERE workspace = ? ORDER BY created DESC, id DESC`,
-      )
-      .all(workspace) as {
+  listRecordPortalLinks(workspace?: string): RecordPortalLinkRecord[] {
+    const sql = workspace !== undefined
+      ? `SELECT id, workspace, job, binding, token_hash, expires, revoked, created, open_count, last_opened_at
+         FROM record_portal_links WHERE workspace = ? ORDER BY created DESC, id DESC`
+      : `SELECT id, workspace, job, binding, token_hash, expires, revoked, created, open_count, last_opened_at
+         FROM record_portal_links ORDER BY created DESC, id DESC`;
+    const rows = (workspace !== undefined ? this.db.prepare(sql).all(workspace) : this.db.prepare(sql).all()) as {
       id: string;
       workspace: string;
       job: string;

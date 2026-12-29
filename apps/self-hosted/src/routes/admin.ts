@@ -246,6 +246,88 @@ export function handleAdminHttp(req: IncomingMessage, res: ServerResponse, url: 
     return true;
   }
 
+  const adminRecordExport = /^\/admin\/record-workspaces\/([^/]+)\/export$/.exec(p);
+  if (adminRecordExport && req.method === "GET") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    let workspace: string;
+    try {
+      workspace = decodeURIComponent(adminRecordExport[1]!);
+    } catch {
+      json(res, 400, { error: "invalid workspace id" });
+      return true;
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(workspace) || workspace.includes("..")) {
+      json(res, 400, { error: "invalid workspace id" });
+      return true;
+    }
+    const rows = ctx.store.listRecordEvents(workspace, { limit: 100_000 });
+    if (rows.length === 0) {
+      json(res, 404, { error: "record workspace not found or empty" });
+      return true;
+    }
+    const body = rows.map((r) => JSON.stringify(r.event)).join("\n") + "\n";
+    const stamp = new Date().toISOString().slice(0, 10);
+    const safeFile = workspace.replace(/[^A-Za-z0-9._-]/g, "_");
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "content-disposition": `attachment; filename="record-${safeFile}-${stamp}.jsonl"`,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "content-length": String(Buffer.byteLength(body)),
+    });
+    res.end(body);
+    return true;
+  }
+
+  if (p === "/admin/record-portal-links" && req.method === "GET") {
+    if (!requireAdminRead(req, res, ctx)) return true;
+    const today = new Date().toISOString().slice(0, 10);
+    const links = ctx.store.listRecordPortalLinks().map((l) => ({
+      id: l.id,
+      workspace: l.workspace,
+      job: l.job,
+      binding: l.binding,
+      expires: l.expires,
+      revoked: l.revoked,
+      created: l.created,
+      openCount: l.openCount,
+      lastOpenedAt: l.lastOpenedAt,
+      status: l.revoked !== null ? "revoked" : l.expires < today ? "expired" : "active",
+    }));
+    json(res, 200, { links });
+    return true;
+  }
+
+  const adminRecordPortalRevoke = /^\/admin\/record-portal-links\/([^/]+)\/([^/]+)\/revoke$/.exec(p);
+  if (adminRecordPortalRevoke && req.method === "POST") {
+    const access = requireAdminWrite(req, res, ctx);
+    if (!access) return true;
+    let workspace: string;
+    let id: string;
+    try {
+      workspace = decodeURIComponent(adminRecordPortalRevoke[1]!);
+      id = decodeURIComponent(adminRecordPortalRevoke[2]!);
+    } catch {
+      json(res, 400, { error: "invalid workspace or link id" });
+      return true;
+    }
+    const revoked = new Date().toISOString().slice(0, 10);
+    if (!ctx.store.revokeRecordPortalLink(workspace, id, revoked)) {
+      json(res, 404, { error: "portal link not found" });
+      return true;
+    }
+    ctx.store.appendAudit({
+      at: Date.now(),
+      actor: access.actor,
+      action: "record.portal.revoked",
+      target: id,
+      detail: `workspace=${workspace}`,
+    });
+    ctx.webhooks.emit({ actor: access.actor, action: "record.portal.revoked", target: id, detail: workspace });
+    json(res, 200, { ok: true, id, workspace, revoked });
+    return true;
+  }
+
   if (p === "/admin/sign-requests" && req.method === "GET") {
     if (!requireAdminRead(req, res, ctx)) return true;
     const rows = ctx.store.listSignRequests(200);

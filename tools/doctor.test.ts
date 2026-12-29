@@ -105,3 +105,82 @@ test("runOffloadBlobs migrates inline SQLite blobs to external DiskBlobStore and
     rmSync(blobDir, { recursive: true, force: true });
   }
 });
+
+test("runDoctor reports Record portal link counts and flags missing Record blobs", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "amed-doctor-rec-"));
+  const dbPath = join(dataDir, "rooms.db");
+  try {
+    const store = new SqliteStore(dbPath);
+    store.createRecordPortalLink({
+      id: "rpl_active",
+      workspace: "ws-1",
+      job: "j-1",
+      binding: "owner-1",
+      tokenHash: "hash_active",
+      expires: "2099-12-31",
+      revoked: null,
+      created: "2026-01-01",
+    });
+    store.createRecordPortalLink({
+      id: "rpl_expired",
+      workspace: "ws-1",
+      job: "j-1",
+      binding: "sub-1",
+      tokenHash: "hash_expired",
+      expires: "2020-01-01",
+      revoked: null,
+      created: "2020-01-01",
+    });
+    store.createRecordPortalLink({
+      id: "rpl_revoked",
+      workspace: "ws-1",
+      job: "j-1",
+      binding: "sub-2",
+      tokenHash: "hash_revoked",
+      expires: "2099-12-31",
+      revoked: "2026-01-02",
+      created: "2026-01-01",
+    });
+    await store.putBlob("record/ws-1/present", new Uint8Array([1, 2, 3]));
+    store.upsertRecordBlobMeta({
+      workspace: "ws-1",
+      id: "present",
+      blobKey: "record/ws-1/present",
+      contentType: "application/pdf",
+      hint: "present.pdf",
+      sizeBytes: 3,
+      sha256: "a".repeat(64),
+      createdAt: Date.now(),
+    });
+    await store.close();
+
+    const okReport = runDoctor({ dataDir });
+    assert.equal(okReport.ok, true);
+    const recOk = okReport.checks.find((c) => c.name === "record");
+    assert.ok(recOk && recOk.ok, "expected record check to pass");
+    assert.match(recOk.detail, /active=1 expired=1 revoked=1/);
+    assert.match(recOk.detail, /checked=1 missing=0/);
+    assert.equal(okReport.counts.record_portal_links, 3);
+
+    const store2 = new SqliteStore(dbPath);
+    store2.upsertRecordBlobMeta({
+      workspace: "ws-1",
+      id: "orphan",
+      blobKey: "record/ws-1/orphan",
+      contentType: "application/pdf",
+      hint: "orphan.pdf",
+      sizeBytes: 10,
+      sha256: "b".repeat(64),
+      createdAt: Date.now(),
+    });
+    await store2.close();
+
+    const badReport = runDoctor({ dataDir });
+    assert.equal(badReport.ok, false);
+    const recBad = badReport.checks.find((c) => c.name === "record");
+    assert.ok(recBad && !recBad.ok, "expected missing blob to fail record check");
+    assert.match(recBad.detail, /checked=2 missing=1/);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

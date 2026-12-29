@@ -847,3 +847,92 @@ test("⚠⚠ (16) Sequence's permissions API and WS handshake align with Server"
   assert.ok(transSrc.includes("product: CLIENT_PRODUCT"), "Sequence transport.ts must send product on hello");
   assert.ok(transSrc.includes('"row-deleted"'), "Sequence transport.ts must handle row-deleted refusals");
 });
+
+// ---------------------------------------------------------------------------
+// (17) Amalgative Record client, event envelope & portal contract
+// ---------------------------------------------------------------------------
+
+const RECORD_CLIENT = "amalgative_record/src/ipc/server-client.ts";
+const RECORD_PORTAL = "amalgative_record/src/portal/link.ts";
+const RECORD_EVENT = "amalgative_record/src/log/event.ts";
+
+test("⚠⚠ (17) Amalgative Record client, event envelope, and portal link contract match Server", (t) => {
+  const clientSrc = readSibling(RECORD_CLIENT);
+  const portalSrc = readSibling(RECORD_PORTAL);
+  const eventSrc = readSibling(RECORD_EVENT);
+  if (clientSrc === null || portalSrc === null || eventSrc === null) {
+    return t.skip(`Record checkout not present at ${sibling(RECORD_CLIENT)}`);
+  }
+
+  for (const field of [
+    "id",
+    "workspace",
+    "job",
+    "binding",
+    "expires",
+    "revoked",
+    "created",
+    "openCount",
+    "lastOpenedAt",
+  ]) {
+    assert.ok(
+      new RegExp(`\\b${field}\\b`).test(clientSrc),
+      `Record server-client.ts missing PortalLinkDto field \`${field}\``,
+    );
+  }
+
+  for (const path of [
+    "/events/sync",
+    "/blobs/",
+    "/portal-links",
+    "/revoke",
+    "/caldav/team/",
+    "/carddav/directory/",
+    "record_job",
+  ]) {
+    assert.ok(clientSrc.includes(path), `Record server-client.ts missing contract literal "${path}"`);
+  }
+
+  for (const reason of ["'unknown'", "'revoked'", "'expired'", "'wrong-scope'"]) {
+    assert.ok(portalSrc.includes(reason), `Record portal/link.ts missing refusal code ${reason}`);
+  }
+
+  for (const field of ["id", "device", "clock", "wallClock", "deps", "seenAt", "actor", "subject", "workspace", "type", "payload"]) {
+    assert.ok(
+      new RegExp(`\\b${field}\\b`).test(eventSrc),
+      `Record log/event.ts missing envelope field \`${field}\``,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// (18) Amalgative Mail 24/7 auto-reply contract
+// ---------------------------------------------------------------------------
+
+const MAIL_AUTO_REPLY = "lamb-mail/crates/lm-app/src/auto_reply.rs";
+
+test("⚠⚠ (18) Amalgative Mail auto-reply routes and DTO fields match Server", (t) => {
+  const src = readSibling(MAIL_AUTO_REPLY);
+  if (src === null) return t.skip(`lamb-mail checkout not present at ${sibling(MAIL_AUTO_REPLY)}`);
+
+  for (const route of ["/mail/auto-reply", "/mail/auto-reply/reset-log"]) {
+    assert.ok(src.includes(route), `lamb-mail auto_reply.rs missing route "${route}"`);
+  }
+
+  for (const field of [
+    "configured",
+    "hasCredentials",
+    "cooldownDays",
+    "contactsOnly",
+    "allowedContacts",
+    "repliedCount",
+    "lastPollAt",
+    "lastError",
+    "updatedAt",
+  ]) {
+    assert.ok(
+      src.includes(`"${field}"`),
+      `lamb-mail auto_reply.rs missing DTO field "${field}"`,
+    );
+  }
+});
